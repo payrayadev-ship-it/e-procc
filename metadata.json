@@ -1,0 +1,6 @@
+{
+  "name": "FGI Contractor Registration & Verification",
+  "description": "Enterprise E-Procurement portal for PT Foresyndo Global Indonesia to manage contractor registration, legal verification, technical and financial evaluation, and approval workflows backed by Supabase.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
