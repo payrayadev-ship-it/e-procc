@@ -1,5 +1,6 @@
 import {
   AdminRole,
+  BidDocumentType,
   BidStatus,
   ContractorStatus,
   DocumentType,
@@ -8,11 +9,15 @@ import {
   TenderType,
 } from '../types/contractor';
 
+import heroConstructionImg from '../assets/images/fgi_hero_construction_1798441167411.jpg';
+import civilInfrastructureImg from '../assets/images/fgi_civil_infrastructure_1798441166125.jpg';
+import mepFacilityImg from '../assets/images/fgi_mep_facility_1798441167519.jpg';
+
 export const FGI_ASSETS = {
   logo: '/assets/aistudio/android-chrome-512x512_fbf2dc87.png',
-  heroConstruction: '/src/assets/images/fgi_hero_construction_1798441167411.jpg',
-  civilInfrastructure: '/src/assets/images/fgi_civil_infrastructure_1798441166125.jpg',
-  mepFacility: '/src/assets/images/fgi_mep_facility_1798441167519.jpg',
+  heroConstruction: heroConstructionImg,
+  civilInfrastructure: civilInfrastructureImg,
+  mepFacility: mepFacilityImg,
 };
 
 export const LEGAL_ENTITY_TYPES = [
@@ -28,6 +33,60 @@ export const LEGAL_ENTITY_TYPES = [
 
 export const MAX_UPLOAD_BYTES = 10 * 1024 * 1024; // 10 MB
 export const ALLOWED_MIME_TYPES = ['application/pdf', 'image/jpeg', 'image/png'] as const;
+
+export const MAX_TENDER_DOC_BYTES = 20 * 1024 * 1024; // 20 MB
+export const ALLOWED_TENDER_DOC_MIME_TYPES = [
+  'application/pdf',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'application/vnd.ms-excel',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'application/msword',
+  'image/jpeg',
+  'image/png',
+] as const;
+
+export const TENDER_DOC_ACCEPT =
+  '.pdf,.xlsx,.xls,.docx,.doc,.jpg,.jpeg,.png,application/pdf,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/msword,image/jpeg,image/png';
+
+export const BID_DOCUMENT_CATALOG: {
+  type: BidDocumentType;
+  label: string;
+  description: string;
+  required: boolean;
+}[] = [
+  {
+    type: 'RAB',
+    label: 'RAB (Rencana Anggaran Biaya)',
+    description: 'Rincian volume dan harga penawaran pekerjaan (PDF / Excel).',
+    required: true,
+  },
+  {
+    type: 'AHSP',
+    label: 'AHSP (Analisa Harga Satuan Pekerjaan)',
+    description: 'Analisa koefisien material, upah, dan alat (PDF / Excel).',
+    required: true,
+  },
+  {
+    type: 'TIME_SCHEDULE',
+    label: 'Time Schedule / Kurva S',
+    description: 'Jadwal pelaksanaan dan bobot mingguan proyek (PDF / Excel / Gambar).',
+    required: true,
+  },
+  {
+    type: 'METODE_KERJA',
+    label: 'Metode Pelaksanaan Kerja',
+    description: 'Tahapan teknis pelaksanaan, K3, dan urutan pekerjaan (PDF / Word).',
+    required: true,
+  },
+];
+
+export const BID_DOC_TYPE_LABELS: Record<BidDocumentType, string> = {
+  RAB: 'RAB',
+  AHSP: 'AHSP',
+  TIME_SCHEDULE: 'Time Schedule / Kurva S',
+  METODE_KERJA: 'Metode Kerja',
+  LAINNYA: 'Dokumen Pendukung Lainnya',
+};
 
 export const DOCUMENT_TYPE_CATALOG: {
   type: DocumentType;

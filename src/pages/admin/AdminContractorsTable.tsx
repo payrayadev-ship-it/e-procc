@@ -1,10 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import { Search, FileSpreadsheet, FileDown, ArrowUpDown, ChevronLeft, ChevronRight, Award } from 'lucide-react';
+import { Search, FileSpreadsheet, FileDown, ArrowUpDown, ChevronLeft, ChevronRight, Award, RefreshCw, WifiOff } from 'lucide-react';
 import { ContractorStatus, ContractorWithRelations } from '../../types/contractor';
 import { useAuth } from '../../context/AuthContext';
-import { requireSupabase } from '../../lib/supabase';
+import { formatSupabaseError, requireSupabase } from '../../lib/supabase';
 import { formatDateID, isExpiredDate, STATUS_META } from '../../lib/constants';
 import { exportContractorCertificateByCompanyId } from '../../lib/certificate';
 import { StatusLabel } from '../../components/StatusText';
@@ -29,6 +29,7 @@ export const AdminContractorsTable: React.FC<AdminContractorsTableProps> = ({
   const [sortAsc, setSortAsc] = useState(false);
   const [page, setPage] = useState(1);
   const [exportingCertId, setExportingCertId] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const handleExportRowCertificate = async (row: ContractorWithRelations) => {
     setExportingCertId(row.id);
@@ -52,6 +53,7 @@ export const AdminContractorsTable: React.FC<AdminContractorsTableProps> = ({
 
   const load = useCallback(async () => {
     setLoading(true);
+    setLoadError(null);
     try {
       const client = requireSupabase();
       const [compRes, scopeLinkRes] = await Promise.all([
@@ -62,6 +64,7 @@ export const AdminContractorsTable: React.FC<AdminContractorsTableProps> = ({
         client.from('contractor_company_scopes').select('company_id, scope_id'),
       ]);
       if (compRes.error) throw new Error(compRes.error.message);
+      if (scopeLinkRes.error) throw new Error(scopeLinkRes.error.message);
 
       const scopeMap = new Map<string, string[]>();
       for (const link of scopeLinkRes.data ?? []) {
@@ -79,7 +82,9 @@ export const AdminContractorsTable: React.FC<AdminContractorsTableProps> = ({
       }));
       setRows(hydrated);
     } catch (err) {
-      onNotify('error', 'Gagal memuat database kontraktor', err instanceof Error ? err.message : undefined);
+      const friendly = formatSupabaseError(err);
+      setLoadError(friendly);
+      onNotify('error', 'Gagal memuat database kontraktor', friendly);
     } finally {
       setLoading(false);
     }
@@ -284,6 +289,24 @@ export const AdminContractorsTable: React.FC<AdminContractorsTableProps> = ({
             {[1, 2, 3, 4].map((i) => (
               <div key={i} className="h-12 bg-slate-100 rounded animate-pulse" />
             ))}
+          </div>
+        ) : loadError ? (
+          <div className="py-12 px-6 text-center space-y-3">
+            <WifiOff className="w-7 h-7 text-rose-600 mx-auto" />
+            <div className="space-y-1 max-w-md mx-auto">
+              <p className="text-sm font-semibold text-[#0B1F3A]">
+                Koneksi ke Supabase Gagal
+              </p>
+              <p className="text-xs text-slate-600 leading-relaxed">{loadError}</p>
+            </div>
+            <button
+              type="button"
+              onClick={load}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-[#0B1F3A] text-white rounded-md hover:bg-[#153156] transition-colors"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              Coba Lagi
+            </button>
           </div>
         ) : paged.length === 0 ? (
           <p className="text-sm text-slate-500 text-center py-12">

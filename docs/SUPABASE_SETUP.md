@@ -10,7 +10,7 @@
 
 ## 2. Jalankan SQL Migrations (Idempotent)
 
-Jalankan kedelapan file berikut **secara berurutan** di **Supabase SQL Editor** (atau menggunakan `supabase db push`):
+Jalankan kesepuluh file berikut **secara berurutan** di **Supabase SQL Editor** (atau menggunakan `supabase db push`):
 
 1. `supabase/migrations/001_schema.sql`
    - Membuat 14 tabel inti kontraktor + tabel isolasi finansial `contractor_financial_profiles` + view E-Procurement `v_approved_contractors_for_tender`.
@@ -36,6 +36,11 @@ Jalankan kedelapan file berikut **secara berurutan** di **Supabase SQL Editor** 
    - Menambahkan RPC `send_document_expiry_reminder` untuk mengirim pengingat resmi langsung ke notifikasi kontraktor beserta pencatatan audit.
 8. `supabase/migrations/008_public_read_directory.sql`
    - Membuka akses baca publik (tanpa login) secara **aman** melalui RPC `get_public_approved_contractors`, `get_public_open_tenders`, dan `get_public_portal_stats` tanpa membuka tabel sensitif (NPWP, NIB, kontak PIC, dokumen privat, nilai penawaran, maupun data keuangan tetap terlindungi RLS).
+9. `supabase/migrations/009_update_procurement_tender.sql`
+   - Menambahkan RPC `update_procurement_tender` agar tim `PROCUREMENT`, `APPROVER`, dan `SUPER_ADMIN` dapat mengedit paket tender/RFQ berstatus `DRAFT`, `PUBLISHED`, atau `CLOSED` secara aman tanpa mengubah paket yang sudah `AWARDED` atau `CANCELLED`.
+10. `supabase/migrations/010_tender_bid_documents.sql`
+    - Membuat bucket privat `fgi-tender-documents` (PDF/Excel/Word/JPG/PNG, maks. 20 MB), tabel `procurement_bid_documents`, serta RPC `attach_bid_document` dan `delete_bid_document` dengan isolasi kerahasiaan antar vendor.
+    - Memperbarui `submit_tender_bid` agar wajib memeriksa kelengkapan dokumen `RAB`, `AHSP`, `TIME_SCHEDULE`, dan `METODE_KERJA` sebelum menerima penawaran kontraktor.
 
 ## 3. Konfigurasi Supabase Auth
 

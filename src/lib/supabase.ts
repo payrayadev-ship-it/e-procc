@@ -36,6 +36,25 @@ export function requireSupabase(): SupabaseClient {
   return supabase;
 }
 
+export function isNetworkFetchError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  return /failed to fetch|err_name_not_resolved|networkerror|load failed|network request failed/i.test(
+    msg
+  );
+}
+
+export function formatSupabaseError(err: unknown): string {
+  if (isNetworkFetchError(err)) {
+    return 'Server Supabase tidak dapat dijangkau (DNS/jaringan gagal). Periksa koneksi internet, nonaktifkan VPN/proxy yang memblokir, atau ganti DNS perangkat ke 1.1.1.1 / 8.8.8.8 lalu coba lagi.';
+  }
+  if (err instanceof Error && err.message) {
+    return err.message;
+  }
+  return 'Terjadi kesalahan saat menghubungi server Supabase.';
+}
+
+let signedUrlEdgeFnUnavailable = false;
+
 /**
  * Generates a short-lived signed URL for a private bucket object.
  * Prefers the hardened Edge Function `create-signed-url` and falls back to
@@ -48,17 +67,33 @@ export async function getPrivateDocumentSignedUrl(
 ): Promise<string> {
   const client = requireSupabase();
 
-  // Attempt Edge Function first (enforces extra financial-document defense-in-depth)
-  const { data: fnData, error: fnError } = await client.functions.invoke('create-signed-url', {
-    body: {
-      document_id: documentId,
-      expires_in: 120,
-      download: Boolean(downloadFilename),
-    },
-  });
+  // Attempt Edge Function first (enforces extra financial-document defense-in-depth).
+  // Remember if it is not deployed (404) so subsequent clicks avoid spamming 404s.
+  if (!signedUrlEdgeFnUnavailable) {
+    try {
+      const { data: fnData, error: fnError } = await client.functions.invoke('create-signed-url', {
+        body: {
+          document_id: documentId,
+          expires_in: 120,
+          download: Boolean(downloadFilename),
+        },
+      });
 
-  if (!fnError && fnData?.signed_url) {
-    return fnData.signed_url as string;
+      if (!fnError && fnData?.signed_url) {
+        return fnData.signed_url as string;
+      }
+
+      const fnStatus = (fnError as { context?: { status?: number } } | null)?.context?.status;
+      if (
+        fnStatus === 404 ||
+        fnError?.name === 'FunctionsFetchError' ||
+        /not found|404/i.test(fnError?.message ?? '')
+      ) {
+        signedUrlEdgeFnUnavailable = true;
+      }
+    } catch {
+      signedUrlEdgeFnUnavailable = true;
+    }
   }
 
   // Fallback directly to Storage RLS-enforced signed URL (120 seconds)
@@ -68,6 +103,32 @@ export async function getPrivateDocumentSignedUrl(
 
   if (error || !data?.signedUrl) {
     throw new Error(error?.message ?? 'Tidak dapat membuat tautan dokumen sementara (signed URL).');
+  }
+
+  return data.signedUrl;
+}
+
+/**
+ * Generates a short-lived signed URL (120s) for a confidential tender bid
+ * document stored in the private `fgi-tender-documents` bucket.
+ */
+export async function getTenderDocumentSignedUrl(
+  storagePath: string,
+  downloadFilename?: string
+): Promise<string> {
+  const client = requireSupabase();
+  const { data, error } = await client.storage
+    .from('fgi-tender-documents')
+    .createSignedUrl(
+      storagePath,
+      120,
+      downloadFilename ? { download: downloadFilename } : undefined
+    );
+
+  if (error || !data?.signedUrl) {
+    throw new Error(
+      error?.message ?? 'Tidak dapat membuat tautan unduhan dokumen penawaran sementara.'
+    );
   }
 
   return data.signedUrl;

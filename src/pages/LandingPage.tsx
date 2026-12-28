@@ -59,12 +59,21 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   const [publicTenders, setPublicTenders] = useState<PublicTenderRow[]>([]);
   const [loadingPublic, setLoadingPublic] = useState(isSupabaseConfigured);
 
+  const [publicMigrationPending, setPublicMigrationPending] = useState(false);
+
   useEffect(() => {
     if (!isSupabaseConfigured) {
       setLoadingPublic(false);
       return;
     }
     let active = true;
+    const isMissingRpc = (err: { code?: string; message?: string } | null) =>
+      Boolean(
+        err &&
+          (err.code === 'PGRST202' ||
+            /could not find the function|does not exist|404/i.test(err.message ?? ''))
+      );
+
     const loadPublic = async () => {
       setLoadingPublic(true);
       try {
@@ -74,6 +83,8 @@ export const LandingPage: React.FC<LandingPageProps> = ({
           client.rpc('get_public_open_tenders'),
         ]);
         if (!active) return;
+        const missing = isMissingRpc(ctrRes.error) || isMissingRpc(tndRes.error);
+        setPublicMigrationPending(missing);
         if (!ctrRes.error && Array.isArray(ctrRes.data)) {
           setPublicContractors(ctrRes.data as PublicContractorRow[]);
         }
@@ -81,7 +92,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
           setPublicTenders(tndRes.data as PublicTenderRow[]);
         }
       } catch {
-        // Silently leave empty when migration 008 is not yet applied
+        if (active) setPublicMigrationPending(true);
       } finally {
         if (active) setLoadingPublic(false);
       }
@@ -498,6 +509,12 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 </p>
               ) : loadingPublic ? (
                 <div className="p-6 h-28 animate-pulse bg-slate-50" />
+              ) : publicMigrationPending ? (
+                <p className="text-xs text-slate-600 text-center py-8 px-4">
+                  Fungsi direktori publik belum tersedia di database Supabase Anda. Jalankan migrasi{' '}
+                  <code className="font-mono text-[#0B1F3A]">supabase/migrations/008_public_read_directory.sql</code>{' '}
+                  di Supabase SQL Editor untuk mengaktifkannya.
+                </p>
               ) : publicTab === 'contractors' ? (
                 publicContractors.length === 0 ? (
                   <p className="text-xs text-slate-500 text-center py-8 px-4">

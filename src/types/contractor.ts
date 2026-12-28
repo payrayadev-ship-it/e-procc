@@ -363,6 +363,30 @@ export interface ProcurementBid {
   registration_number?: string | null;
 }
 
+export type BidDocumentType =
+  | 'RAB'
+  | 'AHSP'
+  | 'TIME_SCHEDULE'
+  | 'METODE_KERJA'
+  | 'LAINNYA';
+
+export interface ProcurementBidDocument {
+  id: string;
+  tender_id: string;
+  bid_id: string | null;
+  company_id: string;
+  doc_type: BidDocumentType;
+  doc_label: string | null;
+  storage_bucket: string;
+  storage_path: string;
+  original_filename: string;
+  mime_type: string;
+  file_size_bytes: number;
+  uploaded_by: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface ContractorWithRelations extends ContractorCompany {
   category_name?: string;
   scope_names?: string[];

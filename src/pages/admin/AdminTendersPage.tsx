@@ -1,12 +1,23 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Plus, Gavel, Award, Lock, Globe, FileDown, ArrowUpDown } from 'lucide-react';
-import { ProcurementBid, ProcurementTender, TenderType } from '../../types/contractor';
-import { useAuth } from '../../context/AuthContext';
-import { requireSupabase } from '../../lib/supabase';
+import { Plus, Pencil, Gavel, Award, Lock, Globe, FileDown, ArrowUpDown, FileText, Download } from 'lucide-react';
 import {
+  ProcurementBid,
+  ProcurementBidDocument,
+  ProcurementTender,
+  TenderType,
+} from '../../types/contractor';
+import { useAuth } from '../../context/AuthContext';
+import {
+  formatSupabaseError,
+  getTenderDocumentSignedUrl,
+  requireSupabase,
+} from '../../lib/supabase';
+import {
+  BID_DOC_TYPE_LABELS,
   BID_STATUS_LABELS,
   formatCurrencyIDR,
   formatDateID,
+  formatFileSize,
   TENDER_STATUS_LABELS,
   TENDER_TYPE_LABELS,
 } from '../../lib/constants';
@@ -22,6 +33,29 @@ interface ReviewScoreRow {
   review_stage: 'TECHNICAL' | 'FINANCIAL';
   score: number | null;
   reviewed_at: string;
+}
+
+const EMPTY_FORM = {
+  title: '',
+  tender_type: 'PUBLIC_TENDER' as TenderType,
+  category_id: '',
+  location: '',
+  estimated_budget: '',
+  submission_deadline: '',
+  description: '',
+  requirements: '',
+  publish_now: true,
+};
+
+function toLocalDateTimeInput(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function canEditTender(status: ProcurementTender['status']): boolean {
+  return status === 'DRAFT' || status === 'PUBLISHED' || status === 'CLOSED';
 }
 
 export const AdminTendersPage: React.FC<AdminTendersPageProps> = ({ onNotify }) => {
@@ -44,21 +78,17 @@ export const AdminTendersPage: React.FC<AdminTendersPageProps> = ({ onNotify }) 
   const [exportingReport, setExportingReport] = useState(false);
   const [loading, setLoading] = useState(true);
   const [showCreate, setShowCreate] = useState(false);
+  const [editingTender, setEditingTender] = useState<ProcurementTender | null>(null);
   const [saving, setSaving] = useState(false);
   const [awardTarget, setAwardTarget] = useState<ComparedBidRow | null>(null);
   const [awarding, setAwarding] = useState(false);
+  const [bidDocumentsByCompany, setBidDocumentsByCompany] = useState<
+    Record<string, ProcurementBidDocument[]>
+  >({});
+  const [docsModalTarget, setDocsModalTarget] = useState<ComparedBidRow | null>(null);
+  const [downloadingBidDocId, setDownloadingBidDocId] = useState<string | null>(null);
 
-  const [form, setForm] = useState({
-    title: '',
-    tender_type: 'PUBLIC_TENDER' as TenderType,
-    category_id: '',
-    location: '',
-    estimated_budget: '',
-    submission_deadline: '',
-    description: '',
-    requirements: '',
-    publish_now: true,
-  });
+  const [form, setForm] = useState(EMPTY_FORM);
 
   const loadTenders = useCallback(async () => {
     setLoading(true);
@@ -76,7 +106,7 @@ export const AdminTendersPage: React.FC<AdminTendersPageProps> = ({ onNotify }) 
       }
       setTenders((data as ProcurementTender[]) ?? []);
     } catch (err) {
-      onNotify('error', 'Gagal memuat daftar tender', err instanceof Error ? err.message : undefined);
+      onNotify('error', 'Gagal memuat daftar tender', formatSupabaseError(err));
     } finally {
       setLoading(false);
     }
@@ -101,7 +131,7 @@ export const AdminTendersPage: React.FC<AdminTendersPageProps> = ({ onNotify }) 
       const bidRows = (data as ProcurementBid[]) ?? [];
       if (bidRows.length > 0) {
         const companyIds = bidRows.map((b) => b.company_id);
-        const [compRes, revRes] = await Promise.all([
+        const [compRes, revRes, docsRes] = await Promise.all([
           client
             .from('contractor_companies')
             .select('id, company_name, registration_number')
@@ -112,7 +142,23 @@ export const AdminTendersPage: React.FC<AdminTendersPageProps> = ({ onNotify }) 
             .in('company_id', companyIds)
             .in('review_stage', ['TECHNICAL', 'FINANCIAL'])
             .order('reviewed_at', { ascending: false }),
+          client
+            .from('procurement_bid_documents')
+            .select('*')
+            .eq('tender_id', tender.id)
+            .order('created_at', { ascending: true }),
         ]);
+
+        const docsGrouped: Record<string, ProcurementBidDocument[]> = {};
+        if (!docsRes.error && Array.isArray(docsRes.data)) {
+          for (const docRow of docsRes.data as ProcurementBidDocument[]) {
+            if (!docsGrouped[docRow.company_id]) {
+              docsGrouped[docRow.company_id] = [];
+            }
+            docsGrouped[docRow.company_id].push(docRow);
+          }
+        }
+        setBidDocumentsByCompany(docsGrouped);
 
         const map = new Map(
           (compRes.data ?? []).map((c) => [
@@ -145,13 +191,34 @@ export const AdminTendersPage: React.FC<AdminTendersPageProps> = ({ onNotify }) 
       } else {
         setBids([]);
         setReviewScores({});
+        setBidDocumentsByCompany({});
       }
     } catch (err) {
-      onNotify('error', 'Gagal memuat penawaran', err instanceof Error ? err.message : undefined);
+      onNotify('error', 'Gagal memuat penawaran', formatSupabaseError(err));
       setBids([]);
       setReviewScores({});
+      setBidDocumentsByCompany({});
     } finally {
       setLoadingBids(false);
+    }
+  };
+
+  const handleDownloadBidderDoc = async (doc: ProcurementBidDocument) => {
+    setDownloadingBidDocId(doc.id);
+    try {
+      const url = await getTenderDocumentSignedUrl(doc.storage_path, doc.original_filename);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = doc.original_filename;
+      link.rel = 'noopener noreferrer';
+      link.target = '_blank';
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+    } catch (err) {
+      onNotify('error', 'Gagal membuka dokumen penawaran', formatSupabaseError(err));
+    } finally {
+      setDownloadingBidDocId(null);
     }
   };
 
@@ -248,42 +315,109 @@ export const AdminTendersPage: React.FC<AdminTendersPageProps> = ({ onNotify }) 
     }
   };
 
-  const handleCreate = async () => {
+  const openCreateModal = () => {
+    setEditingTender(null);
+    setForm(EMPTY_FORM);
+    setShowCreate(true);
+  };
+
+  const openEditModal = (tender: ProcurementTender) => {
+    setEditingTender(tender);
+    setForm({
+      title: tender.title,
+      tender_type: tender.tender_type,
+      category_id: tender.category_id ?? '',
+      location: tender.location ?? '',
+      estimated_budget:
+        tender.estimated_budget !== null && tender.estimated_budget !== undefined
+          ? String(tender.estimated_budget)
+          : '',
+      submission_deadline: toLocalDateTimeInput(tender.submission_deadline),
+      description: tender.description,
+      requirements: tender.requirements ?? '',
+      publish_now: tender.status === 'PUBLISHED',
+    });
+    setShowCreate(true);
+  };
+
+  const closeTenderModal = () => {
+    setShowCreate(false);
+    setEditingTender(null);
+  };
+
+  const handleSaveTender = async () => {
     if (!form.title.trim() || !form.description.trim() || !form.submission_deadline) {
       onNotify('error', 'Data belum lengkap', 'Judul, deskripsi, dan batas penawaran wajib diisi.');
+      return;
+    }
+    const deadlineDate = new Date(form.submission_deadline);
+    if (Number.isNaN(deadlineDate.getTime())) {
+      onNotify('error', 'Batas waktu tidak valid', 'Pilih tanggal dan jam penutupan yang valid.');
       return;
     }
     setSaving(true);
     try {
       const client = requireSupabase();
-      const { error } = await client.rpc('create_procurement_tender', {
-        p_title: form.title.trim(),
-        p_tender_type: form.tender_type,
-        p_category_id: form.category_id || null,
-        p_location: form.location.trim() || null,
-        p_estimated_budget: form.estimated_budget ? Number(form.estimated_budget) : null,
-        p_submission_deadline: new Date(form.submission_deadline).toISOString(),
-        p_description: form.description.trim(),
-        p_requirements: form.requirements.trim() || null,
-        p_publish_now: form.publish_now,
-      });
-      if (error) throw new Error(error.message);
-      setShowCreate(false);
-      setForm({
-        title: '',
-        tender_type: 'PUBLIC_TENDER',
-        category_id: '',
-        location: '',
-        estimated_budget: '',
-        submission_deadline: '',
-        description: '',
-        requirements: '',
-        publish_now: true,
-      });
-      await loadTenders();
-      onNotify('success', 'Paket tender berhasil dibuat');
+      const budgetValue = form.estimated_budget.trim() === '' ? null : Number(form.estimated_budget);
+      if (budgetValue !== null && (Number.isNaN(budgetValue) || budgetValue < 0)) {
+        throw new Error('Estimasi anggaran / HPS harus berupa angka nol atau positif.');
+      }
+
+      if (editingTender) {
+        const { data, error } = await client.rpc('update_procurement_tender', {
+          p_tender_id: editingTender.id,
+          p_title: form.title.trim(),
+          p_tender_type: form.tender_type,
+          p_category_id: form.category_id || null,
+          p_location: form.location.trim() || null,
+          p_estimated_budget: budgetValue,
+          p_submission_deadline: deadlineDate.toISOString(),
+          p_description: form.description.trim(),
+          p_requirements: form.requirements.trim() || null,
+        });
+        if (error) {
+          if (
+            error.code === 'PGRST202' ||
+            /could not find the function|update_procurement_tender/i.test(error.message)
+          ) {
+            throw new Error(
+              'Jalankan migrasi supabase/migrations/009_update_procurement_tender.sql di Supabase SQL Editor terlebih dahulu.'
+            );
+          }
+          throw new Error(error.message);
+        }
+        const updatedRow = data as ProcurementTender | null;
+        if (updatedRow && selectedTender?.id === editingTender.id) {
+          setSelectedTender(updatedRow);
+        }
+        closeTenderModal();
+        setForm(EMPTY_FORM);
+        await loadTenders();
+        onNotify('success', 'Paket tender berhasil diperbarui', editingTender.tender_number);
+      } else {
+        const { error } = await client.rpc('create_procurement_tender', {
+          p_title: form.title.trim(),
+          p_tender_type: form.tender_type,
+          p_category_id: form.category_id || null,
+          p_location: form.location.trim() || null,
+          p_estimated_budget: budgetValue,
+          p_submission_deadline: deadlineDate.toISOString(),
+          p_description: form.description.trim(),
+          p_requirements: form.requirements.trim() || null,
+          p_publish_now: form.publish_now,
+        });
+        if (error) throw new Error(error.message);
+        closeTenderModal();
+        setForm(EMPTY_FORM);
+        await loadTenders();
+        onNotify('success', 'Paket tender berhasil dibuat');
+      }
     } catch (err) {
-      onNotify('error', 'Gagal membuat tender', err instanceof Error ? err.message : undefined);
+      onNotify(
+        'error',
+        editingTender ? 'Gagal memperbarui tender' : 'Gagal membuat tender',
+        formatSupabaseError(err)
+      );
     } finally {
       setSaving(false);
     }
@@ -348,7 +482,7 @@ export const AdminTendersPage: React.FC<AdminTendersPageProps> = ({ onNotify }) 
         {canManage && (
           <button
             type="button"
-            onClick={() => setShowCreate(true)}
+            onClick={openCreateModal}
             className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-semibold bg-[#0B1F3A] hover:bg-[#153156] text-white rounded-md whitespace-nowrap"
           >
             <Plus className="w-4 h-4" />
@@ -407,6 +541,16 @@ export const AdminTendersPage: React.FC<AdminTendersPageProps> = ({ onNotify }) 
                       <td className={`py-3 px-4 font-semibold ${st.textClass}`}>{st.label}</td>
                       <td className="py-3 px-4 text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-1.5">
+                          {canManage && canEditTender(t.status) && (
+                            <button
+                              type="button"
+                              onClick={() => openEditModal(t)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 border border-[#DFE4EC] text-[#0B1F3A] rounded hover:bg-slate-50"
+                            >
+                              <Pencil className="w-3 h-3" />
+                              <span>Edit</span>
+                            </button>
+                          )}
                           {canManage && t.status === 'DRAFT' && (
                             <button
                               type="button"
@@ -460,6 +604,16 @@ export const AdminTendersPage: React.FC<AdminTendersPageProps> = ({ onNotify }) 
               <p className="text-xs text-slate-500 mt-0.5">{selectedTender.title}</p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
+              {canManage && canEditTender(selectedTender.status) && (
+                <button
+                  type="button"
+                  onClick={() => openEditModal(selectedTender)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-white border border-[#DFE4EC] text-[#0B1F3A] rounded-md hover:bg-slate-50"
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                  <span>Edit Paket</span>
+                </button>
+              )}
               {comparedBids.length > 0 && (
                 <>
                   <button
@@ -550,6 +704,7 @@ export const AdminTendersPage: React.FC<AdminTendersPageProps> = ({ onNotify }) 
                       <th className="py-3 px-4 text-right">Teknis</th>
                       <th className="py-3 px-4 text-right">Keuangan</th>
                       <th className="py-3 px-4 text-right">Skor Gab.</th>
+                      <th className="py-3 px-4 text-center">Dokumen</th>
                       <th className="py-3 px-4">Status</th>
                       {canAward && <th className="py-3 px-4 text-right">Keputusan</th>}
                     </tr>
@@ -611,6 +766,16 @@ export const AdminTendersPage: React.FC<AdminTendersPageProps> = ({ onNotify }) 
                           <td className="py-3 px-4 text-right font-mono font-bold text-[#936D21] tabular-nums">
                             {b.combined_score.toFixed(2)}
                           </td>
+                          <td className="py-3 px-4 text-center whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() => setDocsModalTarget(b)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold border border-[#DFE4EC] text-[#0B1F3A] rounded hover:bg-slate-50 tabular-nums"
+                            >
+                              <FileText className="w-3 h-3 text-[#936D21]" />
+                              <span>{(bidDocumentsByCompany[b.company_id] ?? []).length} dok</span>
+                            </button>
+                          </td>
                           <td
                             className={`py-3 px-4 font-semibold whitespace-nowrap ${BID_STATUS_LABELS[b.status].textClass}`}
                           >
@@ -644,17 +809,25 @@ export const AdminTendersPage: React.FC<AdminTendersPageProps> = ({ onNotify }) 
         </div>
       )}
 
-      {/* Create Tender Modal */}
+      {/* Create / Edit Tender Modal */}
       <ConfirmModal
         open={showCreate}
-        title="Buat Paket Tender / RFQ Baru"
-        description="Paket yang diterbitkan hanya tampil bagi kontraktor berstatus Disetujui (aktif) sesuai kategori yang dipilih."
-        confirmLabel="Simpan Paket"
+        title={
+          editingTender
+            ? `Edit Paket ${editingTender.tender_number}`
+            : 'Buat Paket Tender / RFQ Baru'
+        }
+        description={
+          editingTender
+            ? 'Perbarui detail paket pengadaan. Tender yang sudah ditetapkan pemenangnya atau dibatalkan tidak dapat diubah.'
+            : 'Paket yang diterbitkan hanya tampil bagi kontraktor berstatus Disetujui (aktif) sesuai kategori yang dipilih.'
+        }
+        confirmLabel={editingTender ? 'Simpan Perubahan' : 'Simpan Paket'}
         loading={saving}
-        onConfirm={handleCreate}
-        onClose={() => setShowCreate(false)}
+        onConfirm={handleSaveTender}
+        onClose={closeTenderModal}
       >
-        <div className="space-y-3.5">
+        <div className="space-y-3.5 max-h-[65vh] overflow-y-auto pr-1">
           <div>
             <label className="block text-xs font-semibold text-slate-700 mb-1">Judul Paket *</label>
             <input
@@ -733,15 +906,29 @@ export const AdminTendersPage: React.FC<AdminTendersPageProps> = ({ onNotify }) 
               className="w-full px-3 py-2 text-sm border border-[#DFE4EC] rounded-md"
             />
           </div>
-          <label className="flex items-center gap-2 text-xs text-slate-700">
-            <input
-              type="checkbox"
-              checked={form.publish_now}
-              onChange={(e) => setForm({ ...form, publish_now: e.target.checked })}
-              className="rounded border-slate-300 text-[#0B1F3A]"
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">
+              Persyaratan Khusus (Opsional)
+            </label>
+            <textarea
+              rows={2}
+              value={form.requirements}
+              onChange={(e) => setForm({ ...form, requirements: e.target.value })}
+              placeholder="SBU terkait, minimal pengalaman proyek sejenis, jaminan penawaran..."
+              className="w-full px-3 py-2 text-sm border border-[#DFE4EC] rounded-md"
             />
-            <span>Langsung terbitkan ke kontraktor yang memenuhi syarat</span>
-          </label>
+          </div>
+          {!editingTender && (
+            <label className="flex items-center gap-2 text-xs text-slate-700">
+              <input
+                type="checkbox"
+                checked={form.publish_now}
+                onChange={(e) => setForm({ ...form, publish_now: e.target.checked })}
+                className="rounded border-slate-300 text-[#0B1F3A]"
+              />
+              <span>Langsung terbitkan ke kontraktor yang memenuhi syarat</span>
+            </label>
+          )}
         </div>
       </ConfirmModal>
 
@@ -760,6 +947,59 @@ export const AdminTendersPage: React.FC<AdminTendersPageProps> = ({ onNotify }) 
         onConfirm={confirmAward}
         onClose={() => setAwardTarget(null)}
       />
+
+      {/* Bidder Documents Viewer Modal */}
+      <ConfirmModal
+        open={Boolean(docsModalTarget && selectedTender)}
+        title={
+          docsModalTarget ? `Dokumen Penawaran — ${docsModalTarget.company_name}` : ''
+        }
+        description={
+          docsModalTarget && selectedTender
+            ? `Lampiran RAB, AHSP, Time Schedule, Metode Kerja, dan dokumen pendukung untuk ${selectedTender.tender_number}.`
+            : ''
+        }
+        confirmLabel="Tutup"
+        cancelLabel="Kembali"
+        maxWidthClass="max-w-xl"
+        onConfirm={() => setDocsModalTarget(null)}
+        onClose={() => setDocsModalTarget(null)}
+      >
+        {docsModalTarget && (bidDocumentsByCompany[docsModalTarget.company_id] ?? []).length === 0 ? (
+          <p className="text-xs text-slate-500 text-center py-6">
+            Belum ada dokumen penawaran yang terunggah untuk peserta ini.
+          </p>
+        ) : (
+          <div className="divide-y divide-[#DFE4EC] border border-[#DFE4EC] rounded-lg overflow-hidden max-h-[60vh] overflow-y-auto">
+            {(bidDocumentsByCompany[docsModalTarget?.company_id ?? ''] ?? []).map((doc) => (
+              <div
+                key={doc.id}
+                className="p-3.5 flex items-center justify-between gap-3 text-xs bg-white hover:bg-[#F4F6F9]/50"
+              >
+                <div className="min-w-0">
+                  <p className="font-semibold text-[#0B1F3A]">
+                    {doc.doc_type === 'LAINNYA' && doc.doc_label
+                      ? doc.doc_label
+                      : BID_DOC_TYPE_LABELS[doc.doc_type]}
+                  </p>
+                  <p className="text-[11px] font-mono text-slate-500 truncate mt-0.5">
+                    {doc.original_filename} · {formatFileSize(doc.file_size_bytes)}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={downloadingBidDocId === doc.id}
+                  onClick={() => handleDownloadBidderDoc(doc)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[#0B1F3A] text-white rounded hover:bg-[#153156] disabled:opacity-50 shrink-0"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>{downloadingBidDocId === doc.id ? 'Membuka...' : 'Unduh'}</span>
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </ConfirmModal>
     </div>
   );
 };

@@ -11,6 +11,7 @@ interface ConfirmModalProps {
   loading?: boolean;
   onConfirm: () => void;
   onClose: () => void;
+  maxWidthClass?: string;
   children?: React.ReactNode;
 }
 
@@ -24,6 +25,7 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
   loading = false,
   onConfirm,
   onClose,
+  maxWidthClass = 'max-w-lg',
   children,
 }) => {
   if (!open) return null;
@@ -42,7 +44,7 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
       aria-modal="true"
       aria-labelledby="confirm-modal-title"
     >
-      <div className="bg-white border border-[#DFE4EC] rounded-lg max-w-lg w-full shadow-xl overflow-hidden">
+      <div className={`bg-white border border-[#DFE4EC] rounded-lg ${maxWidthClass} w-full shadow-xl overflow-hidden`}>
         <div className="flex items-start justify-between gap-4 px-6 py-5 border-b border-[#DFE4EC]">
           <div>
             <h3 id="confirm-modal-title" className="text-base font-display font-semibold text-[#0B1F3A]">
