@@ -133,3 +133,29 @@ export async function getTenderDocumentSignedUrl(
 
   return data.signedUrl;
 }
+
+/**
+ * Generates a short-lived signed URL (180s) for a tender package attachment
+ * (RKS, BOQ Kosong, Gambar Kerja) stored in the private `fgi-tender-packages` bucket.
+ */
+export async function getTenderPackageSignedUrl(
+  storagePath: string,
+  downloadFilename?: string
+): Promise<string> {
+  const client = requireSupabase();
+  const { data, error } = await client.storage
+    .from('fgi-tender-packages')
+    .createSignedUrl(
+      storagePath,
+      180,
+      downloadFilename ? { download: downloadFilename } : undefined
+    );
+
+  if (error || !data?.signedUrl) {
+    throw new Error(
+      error?.message ?? 'Tidak dapat membuat tautan lampiran paket tender sementara.'
+    );
+  }
+
+  return data.signedUrl;
+}

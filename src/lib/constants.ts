@@ -5,6 +5,7 @@ import {
   ContractorStatus,
   DocumentType,
   DocumentVerificationStatus,
+  TenderDocumentType,
   TenderStatus,
   TenderType,
 } from '../types/contractor';
@@ -87,6 +88,45 @@ export const BID_DOC_TYPE_LABELS: Record<BidDocumentType, string> = {
   METODE_KERJA: 'Metode Kerja',
   LAINNYA: 'Dokumen Pendukung Lainnya',
 };
+
+export const MAX_TENDER_PACKAGE_BYTES = 25 * 1024 * 1024; // 25 MB
+export const ALLOWED_TENDER_PACKAGE_MIME_TYPES = [
+  'application/pdf',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'application/vnd.ms-excel',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'application/msword',
+  'image/jpeg',
+  'image/png',
+  'application/zip',
+  'application/x-zip-compressed',
+] as const;
+
+export const TENDER_PACKAGE_ACCEPT =
+  '.pdf,.xlsx,.xls,.docx,.doc,.jpg,.jpeg,.png,.zip,application/pdf,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/msword,image/jpeg,image/png,application/zip';
+
+export const TENDER_PACKAGE_DOC_LABELS: Record<TenderDocumentType, string> = {
+  RKS: 'RKS (Rencana Kerja & Syarat)',
+  BOQ_KOSONG: 'BOQ Kosong',
+  GAMBAR_KERJA: 'Gambar Kerja / DED',
+  LAINNYA: 'Lampiran Lainnya',
+};
+
+export function isInlinePreviewable(mimeType: string, filename = ''): 'pdf' | 'image' | null {
+  const lowerMime = mimeType.toLowerCase();
+  const lowerName = filename.toLowerCase();
+  if (lowerMime === 'application/pdf' || lowerName.endsWith('.pdf')) return 'pdf';
+  if (
+    lowerMime === 'image/jpeg' ||
+    lowerMime === 'image/png' ||
+    lowerName.endsWith('.jpg') ||
+    lowerName.endsWith('.jpeg') ||
+    lowerName.endsWith('.png')
+  ) {
+    return 'image';
+  }
+  return null;
+}
 
 export const DOCUMENT_TYPE_CATALOG: {
   type: DocumentType;

@@ -11,17 +11,21 @@ import {
   Download,
   AlertCircle,
   Plus,
+  Eye,
+  Paperclip,
 } from 'lucide-react';
 import {
   BidDocumentType,
   ProcurementBid,
   ProcurementBidDocument,
   ProcurementTender,
+  ProcurementTenderDocument,
 } from '../../types/contractor';
 import { useAuth } from '../../context/AuthContext';
 import {
   formatSupabaseError,
   getTenderDocumentSignedUrl,
+  getTenderPackageSignedUrl,
   requireSupabase,
 } from '../../lib/supabase';
 import {
@@ -33,13 +37,16 @@ import {
   formatDateID,
   formatFileSize,
   isExpiredDate,
+  isInlinePreviewable,
   MAX_TENDER_DOC_BYTES,
   sanitizeFilename,
   TENDER_DOC_ACCEPT,
+  TENDER_PACKAGE_DOC_LABELS,
   TENDER_STATUS_LABELS,
   TENDER_TYPE_LABELS,
 } from '../../lib/constants';
 import { ConfirmModal } from '../../components/ConfirmModal';
+import { DocumentPreviewModal, PreviewDocumentData } from '../../components/DocumentPreviewModal';
 
 interface ContractorTendersPageProps {
   onNotify: (type: 'success' | 'error' | 'info', title: string, description?: string) => void;
@@ -78,8 +85,11 @@ export const ContractorTendersPage: React.FC<ContractorTendersPageProps> = ({ on
   const [tenders, setTenders] = useState<ProcurementTender[]>([]);
   const [myBids, setMyBids] = useState<Map<string, ProcurementBid>>(new Map());
   const [myDocs, setMyDocs] = useState<ProcurementBidDocument[]>([]);
+  const [packageDocs, setPackageDocs] = useState<ProcurementTenderDocument[]>([]);
   const [docTableMissing, setDocTableMissing] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [previewDoc, setPreviewDoc] = useState<PreviewDocumentData | null>(null);
+  const [previewingId, setPreviewingId] = useState<string | null>(null);
 
   const [bidTarget, setBidTarget] = useState<ProcurementTender | null>(null);
   const [bidAmount, setBidAmount] = useState('');
@@ -103,7 +113,7 @@ export const ContractorTendersPage: React.FC<ContractorTendersPageProps> = ({ on
     setLoading(true);
     try {
       const client = requireSupabase();
-      const [tRes, bRes, dRes] = await Promise.all([
+      const [tRes, bRes, dRes, pkgRes] = await Promise.all([
         client
           .from('procurement_tenders')
           .select('*')
@@ -118,7 +128,17 @@ export const ContractorTendersPage: React.FC<ContractorTendersPageProps> = ({ on
           .select('*')
           .eq('company_id', company.id)
           .order('created_at', { ascending: true }),
+        client
+          .from('procurement_tender_documents')
+          .select('*')
+          .order('created_at', { ascending: true }),
       ]);
+
+      if (!pkgRes.error && Array.isArray(pkgRes.data)) {
+        setPackageDocs(pkgRes.data as ProcurementTenderDocument[]);
+      } else {
+        setPackageDocs([]);
+      }
 
       if (tRes.error) {
         if (tRes.error.message.includes('procurement_tenders')) {
@@ -166,6 +186,16 @@ export const ContractorTendersPage: React.FC<ContractorTendersPageProps> = ({ on
     }
     return map;
   }, [myDocs]);
+
+  const packageDocsByTender = useMemo(() => {
+    const map = new Map<string, ProcurementTenderDocument[]>();
+    for (const d of packageDocs) {
+      const list = map.get(d.tender_id) ?? [];
+      list.push(d);
+      map.set(d.tender_id, list);
+    }
+    return map;
+  }, [packageDocs]);
 
   const activeTenderDocs = useMemo(
     () => (bidTarget ? docsByTender.get(bidTarget.id) ?? [] : []),
@@ -340,6 +370,52 @@ export const ContractorTendersPage: React.FC<ContractorTendersPageProps> = ({ on
     }
   };
 
+  const handlePreviewBidDoc = async (doc: ProcurementBidDocument) => {
+    setPreviewingId(doc.id);
+    try {
+      const url = await getTenderDocumentSignedUrl(doc.storage_path);
+      setPreviewDoc({
+        title:
+          doc.doc_type === 'LAINNYA' && doc.doc_label
+            ? doc.doc_label
+            : BID_DOC_TYPE_LABELS[doc.doc_type],
+        filename: doc.original_filename,
+        mimeType: doc.mime_type,
+        url,
+      });
+    } catch (err) {
+      onNotify('error', 'Gagal memuat pratinjau dokumen', formatSupabaseError(err));
+    } finally {
+      setPreviewingId(null);
+    }
+  };
+
+  const handlePreviewPkgDoc = async (doc: ProcurementTenderDocument) => {
+    setPreviewingId(doc.id);
+    try {
+      const url = await getTenderPackageSignedUrl(doc.storage_path);
+      setPreviewDoc({
+        title: doc.doc_label || TENDER_PACKAGE_DOC_LABELS[doc.doc_type],
+        filename: doc.original_filename,
+        mimeType: doc.mime_type,
+        url,
+      });
+    } catch (err) {
+      onNotify('error', 'Gagal memuat pratinjau lampiran', formatSupabaseError(err));
+    } finally {
+      setPreviewingId(null);
+    }
+  };
+
+  const handleDownloadPkgDoc = async (doc: ProcurementTenderDocument) => {
+    try {
+      const url = await getTenderPackageSignedUrl(doc.storage_path, doc.original_filename);
+      triggerSignedDownload(url, doc.original_filename);
+    } catch (err) {
+      onNotify('error', 'Gagal mengunduh lampiran', formatSupabaseError(err));
+    }
+  };
+
   const handleSubmitBid = async () => {
     if (!bidTarget || !company?.id) return;
     const numericAmount = Number(bidAmount);
@@ -504,6 +580,54 @@ export const ContractorTendersPage: React.FC<ContractorTendersPageProps> = ({ on
                     )}
                   </div>
                 </div>
+
+                {/* Admin-attached tender package documents (RKS, BOQ Kosong, Gambar Kerja) */}
+                {(packageDocsByTender.get(tender.id) ?? []).length > 0 && (
+                  <div className="bg-[#F4F6F9]/70 border border-[#DFE4EC] rounded-md p-3.5 space-y-2">
+                    <p className="text-[11px] font-semibold text-[#0B1F3A] flex items-center gap-1.5">
+                      <Paperclip className="w-3.5 h-3.5 text-[#936D21]" />
+                      <span>Dokumen Paket Tender (RKS / BOQ / Gambar Kerja)</span>
+                    </p>
+                    <div className="divide-y divide-[#DFE4EC]/70">
+                      {(packageDocsByTender.get(tender.id) ?? []).map((pDoc) => (
+                        <div
+                          key={pDoc.id}
+                          className="py-2 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <span className="font-semibold text-[#0B1F3A]">
+                              {pDoc.doc_label || TENDER_PACKAGE_DOC_LABELS[pDoc.doc_type]}
+                            </span>
+                            <span className="block text-[11px] font-mono text-slate-500 truncate">
+                              {pDoc.original_filename} · {formatFileSize(pDoc.file_size_bytes)}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {isInlinePreviewable(pDoc.mime_type, pDoc.original_filename) && (
+                              <button
+                                type="button"
+                                disabled={previewingId === pDoc.id}
+                                onClick={() => handlePreviewPkgDoc(pDoc)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold border border-[#0B1F3A] text-[#0B1F3A] bg-white rounded hover:bg-slate-50 disabled:opacity-50"
+                              >
+                                <Eye className="w-3 h-3" />
+                                <span>{previewingId === pDoc.id ? 'Memuat...' : 'Pratinjau'}</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => handleDownloadPkgDoc(pDoc)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold bg-[#0B1F3A] text-white rounded hover:bg-[#153156]"
+                            >
+                              <Download className="w-3 h-3" />
+                              <span>Unduh</span>
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
                 <div className="pt-3 border-t border-[#DFE4EC] flex flex-wrap items-center justify-between gap-4 text-xs text-slate-600">
                   <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5">
@@ -675,15 +799,28 @@ export const ContractorTendersPage: React.FC<ContractorTendersPageProps> = ({ on
                         }}
                       />
                       {uploaded && (
-                        <button
-                          type="button"
-                          disabled={downloadingDocId === uploaded.id}
-                          onClick={() => handleDownloadDoc(uploaded)}
-                          title="Unduh / Lihat Dokumen"
-                          className="p-1.5 text-slate-600 border border-[#DFE4EC] rounded hover:bg-slate-50 disabled:opacity-50"
-                        >
-                          <Download className="w-3.5 h-3.5" />
-                        </button>
+                        <>
+                          {isInlinePreviewable(uploaded.mime_type, uploaded.original_filename) && (
+                            <button
+                              type="button"
+                              disabled={previewingId === uploaded.id}
+                              onClick={() => handlePreviewBidDoc(uploaded)}
+                              title="Pratinjau Dokumen"
+                              className="p-1.5 text-[#0B1F3A] border border-[#DFE4EC] rounded hover:bg-slate-50 disabled:opacity-50"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={downloadingDocId === uploaded.id}
+                            onClick={() => handleDownloadDoc(uploaded)}
+                            title="Unduh Dokumen"
+                            className="p-1.5 text-slate-600 border border-[#DFE4EC] rounded hover:bg-slate-50 disabled:opacity-50"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                          </button>
+                        </>
                       )}
                       <label
                         htmlFor={inputId}
@@ -774,11 +911,22 @@ export const ContractorTendersPage: React.FC<ContractorTendersPageProps> = ({ on
                       </p>
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">
+                      {isInlinePreviewable(doc.mime_type, doc.original_filename) && (
+                        <button
+                          type="button"
+                          disabled={previewingId === doc.id}
+                          onClick={() => handlePreviewBidDoc(doc)}
+                          title="Pratinjau Dokumen"
+                          className="p-1.5 text-[#0B1F3A] border border-[#DFE4EC] rounded hover:bg-slate-50 disabled:opacity-50"
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                       <button
                         type="button"
                         disabled={downloadingDocId === doc.id}
                         onClick={() => handleDownloadDoc(doc)}
-                        title="Unduh / Lihat Dokumen"
+                        title="Unduh Dokumen"
                         className="p-1.5 text-slate-600 border border-[#DFE4EC] rounded hover:bg-slate-50 disabled:opacity-50"
                       >
                         <Download className="w-3.5 h-3.5" />
@@ -800,6 +948,8 @@ export const ContractorTendersPage: React.FC<ContractorTendersPageProps> = ({ on
           </div>
         </div>
       </ConfirmModal>
+
+      <DocumentPreviewModal doc={previewDoc} onClose={() => setPreviewDoc(null)} />
     </div>
   );
 };

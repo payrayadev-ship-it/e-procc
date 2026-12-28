@@ -10,7 +10,7 @@
 
 ## 2. Jalankan SQL Migrations (Idempotent)
 
-Jalankan kesepuluh file berikut **secara berurutan** di **Supabase SQL Editor** (atau menggunakan `supabase db push`):
+Jalankan kesebelas file berikut **secara berurutan** di **Supabase SQL Editor** (atau menggunakan `supabase db push`):
 
 1. `supabase/migrations/001_schema.sql`
    - Membuat 14 tabel inti kontraktor + tabel isolasi finansial `contractor_financial_profiles` + view E-Procurement `v_approved_contractors_for_tender`.
@@ -41,6 +41,10 @@ Jalankan kesepuluh file berikut **secara berurutan** di **Supabase SQL Editor** 
 10. `supabase/migrations/010_tender_bid_documents.sql`
     - Membuat bucket privat `fgi-tender-documents` (PDF/Excel/Word/JPG/PNG, maks. 20 MB), tabel `procurement_bid_documents`, serta RPC `attach_bid_document` dan `delete_bid_document` dengan isolasi kerahasiaan antar vendor.
     - Memperbarui `submit_tender_bid` agar wajib memeriksa kelengkapan dokumen `RAB`, `AHSP`, `TIME_SCHEDULE`, dan `METODE_KERJA` sebelum menerima penawaran kontraktor.
+11. `supabase/migrations/011_tender_packages_and_admin_mgmt.sql`
+    - Menambahkan tipe notifikasi `TENDER_PUBLISHED` dan otomatis mengirim notifikasi ke seluruh kontraktor Disetujui aktif yang sesuai kategori saat tender/RFQ diterbitkan.
+    - Membuat bucket privat `fgi-tender-packages` (maks. 25 MB), tabel `procurement_tender_documents`, serta RPC untuk lampiran `RKS`, `BOQ_KOSONG`, dan `GAMBAR_KERJA` dari admin.
+    - Menambahkan RPC `update_contractor_admin` agar Super Admin dapat mengubah peran, departemen, dan status aktif petugas internal dengan perlindungan anti-lockout.
 
 ## 3. Konfigurasi Supabase Auth
 

@@ -1,28 +1,58 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Plus, Pencil, Gavel, Award, Lock, Globe, FileDown, ArrowUpDown, FileText, Download } from 'lucide-react';
+import {
+  Plus,
+  Pencil,
+  Gavel,
+  Award,
+  Lock,
+  Globe,
+  FileDown,
+  ArrowUpDown,
+  FileText,
+  Download,
+  Paperclip,
+  Eye,
+  Upload,
+  Trash2,
+} from 'lucide-react';
 import {
   ProcurementBid,
   ProcurementBidDocument,
   ProcurementTender,
+  ProcurementTenderDocument,
+  TenderDocumentType,
   TenderType,
 } from '../../types/contractor';
 import { useAuth } from '../../context/AuthContext';
 import {
   formatSupabaseError,
   getTenderDocumentSignedUrl,
+  getTenderPackageSignedUrl,
   requireSupabase,
 } from '../../lib/supabase';
 import {
+  ALLOWED_TENDER_PACKAGE_MIME_TYPES,
   BID_DOC_TYPE_LABELS,
   BID_STATUS_LABELS,
   formatCurrencyIDR,
   formatDateID,
   formatFileSize,
+  isInlinePreviewable,
+  MAX_TENDER_PACKAGE_BYTES,
+  sanitizeFilename,
+  TENDER_PACKAGE_ACCEPT,
+  TENDER_PACKAGE_DOC_LABELS,
   TENDER_STATUS_LABELS,
   TENDER_TYPE_LABELS,
 } from '../../lib/constants';
-import { ComparedBidRow, generateTenderAwardReportPDF } from '../../lib/tenderReport';
+import {
+  buildDefaultMinutesNumber,
+  ComparedBidRow,
+  generateTenderAwardReportPDF,
+  generateWinnerAnnouncementPDF,
+} from '../../lib/tenderReport';
 import { ConfirmModal } from '../../components/ConfirmModal';
+import { DocumentPreviewModal, PreviewDocumentData } from '../../components/DocumentPreviewModal';
 
 interface AdminTendersPageProps {
   onNotify: (type: 'success' | 'error' | 'info', title: string, description?: string) => void;
@@ -58,6 +88,24 @@ function canEditTender(status: ProcurementTender['status']): boolean {
   return status === 'DRAFT' || status === 'PUBLISHED' || status === 'CLOSED';
 }
 
+function inferPackageMimeType(file: File): string | null {
+  if ((ALLOWED_TENDER_PACKAGE_MIME_TYPES as readonly string[]).includes(file.type)) {
+    return file.type;
+  }
+  const lower = file.name.toLowerCase();
+  if (lower.endsWith('.pdf')) return 'application/pdf';
+  if (lower.endsWith('.xlsx'))
+    return 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+  if (lower.endsWith('.xls')) return 'application/vnd.ms-excel';
+  if (lower.endsWith('.docx'))
+    return 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+  if (lower.endsWith('.doc')) return 'application/msword';
+  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+  if (lower.endsWith('.png')) return 'image/png';
+  if (lower.endsWith('.zip')) return 'application/zip';
+  return null;
+}
+
 export const AdminTendersPage: React.FC<AdminTendersPageProps> = ({ onNotify }) => {
   const { adminProfile, categories } = useAuth();
   const canManage = Boolean(
@@ -87,6 +135,20 @@ export const AdminTendersPage: React.FC<AdminTendersPageProps> = ({ onNotify }) 
   >({});
   const [docsModalTarget, setDocsModalTarget] = useState<ComparedBidRow | null>(null);
   const [downloadingBidDocId, setDownloadingBidDocId] = useState<string | null>(null);
+  const [packageDocsByTender, setPackageDocsByTender] = useState<
+    Record<string, ProcurementTenderDocument[]>
+  >({});
+  const [packageModalTender, setPackageModalTender] = useState<ProcurementTender | null>(null);
+  const [packageDocType, setPackageDocType] = useState<TenderDocumentType>('RKS');
+  const [packageDocLabel, setPackageDocLabel] = useState('');
+  const [uploadingPackageDoc, setUploadingPackageDoc] = useState(false);
+  const [deletingPackageDocId, setDeletingPackageDocId] = useState<string | null>(null);
+  const [previewDoc, setPreviewDoc] = useState<PreviewDocumentData | null>(null);
+  const [previewingId, setPreviewingId] = useState<string | null>(null);
+  const [exportModalOpen, setExportModalOpen] = useState(false);
+  const [exportMinutesNumber, setExportMinutesNumber] = useState('');
+  const [exportNotes, setExportNotes] = useState('');
+  const [exportDocMode, setExportDocMode] = useState<'minutes' | 'announcement'>('minutes');
 
   const [form, setForm] = useState(EMPTY_FORM);
 
@@ -94,17 +156,32 @@ export const AdminTendersPage: React.FC<AdminTendersPageProps> = ({ onNotify }) 
     setLoading(true);
     try {
       const client = requireSupabase();
-      const { data, error } = await client
-        .from('procurement_tenders')
-        .select('*')
-        .order('created_at', { ascending: false });
-      if (error) {
-        if (error.message.includes('procurement_tenders')) {
+      const [tRes, pkgRes] = await Promise.all([
+        client
+          .from('procurement_tenders')
+          .select('*')
+          .order('created_at', { ascending: false }),
+        client
+          .from('procurement_tender_documents')
+          .select('*')
+          .order('created_at', { ascending: true }),
+      ]);
+      if (tRes.error) {
+        if (tRes.error.message.includes('procurement_tenders')) {
           throw new Error('Jalankan migrasi supabase/migrations/005_tenders_and_rfq.sql terlebih dahulu.');
         }
-        throw new Error(error.message);
+        throw new Error(tRes.error.message);
       }
-      setTenders((data as ProcurementTender[]) ?? []);
+      setTenders((tRes.data as ProcurementTender[]) ?? []);
+
+      const grouped: Record<string, ProcurementTenderDocument[]> = {};
+      if (!pkgRes.error && Array.isArray(pkgRes.data)) {
+        for (const doc of pkgRes.data as ProcurementTenderDocument[]) {
+          if (!grouped[doc.tender_id]) grouped[doc.tender_id] = [];
+          grouped[doc.tender_id].push(doc);
+        }
+      }
+      setPackageDocsByTender(grouped);
     } catch (err) {
       onNotify('error', 'Gagal memuat daftar tender', formatSupabaseError(err));
     } finally {
@@ -115,6 +192,150 @@ export const AdminTendersPage: React.FC<AdminTendersPageProps> = ({ onNotify }) 
   useEffect(() => {
     loadTenders();
   }, [loadTenders]);
+
+  const handleUploadPackageDoc = async (file: File | null) => {
+    if (!file || !packageModalTender) return;
+    const mimeType = inferPackageMimeType(file);
+    if (!mimeType) {
+      onNotify(
+        'error',
+        'Format file tidak didukung',
+        'Gunakan PDF, Excel, Word, JPG, PNG, atau ZIP.'
+      );
+      return;
+    }
+    if (file.size <= 0 || file.size > MAX_TENDER_PACKAGE_BYTES) {
+      onNotify('error', 'Ukuran file melebihi batas', 'Maksimum 25 MB per file lampiran tender.');
+      return;
+    }
+
+    setUploadingPackageDoc(true);
+    try {
+      const client = requireSupabase();
+      const safeName = sanitizeFilename(file.name);
+      const storagePath = `${packageModalTender.id}/${packageDocType}/${Date.now()}_${safeName}`;
+      const { error: uploadErr } = await client.storage
+        .from('fgi-tender-packages')
+        .upload(storagePath, file, { contentType: mimeType, upsert: false });
+
+      if (uploadErr) {
+        if (/bucket not found/i.test(uploadErr.message)) {
+          throw new Error(
+            'Bucket fgi-tender-packages belum dibuat. Jalankan migrasi 011_tender_packages_and_admin_mgmt.sql terlebih dahulu.'
+          );
+        }
+        throw new Error(uploadErr.message);
+      }
+
+      const { data, error: rpcErr } = await client.rpc('attach_tender_package_document', {
+        p_tender_id: packageModalTender.id,
+        p_doc_type: packageDocType,
+        p_storage_path: storagePath,
+        p_original_filename: file.name,
+        p_mime_type: mimeType,
+        p_file_size_bytes: file.size,
+        p_doc_label: packageDocLabel.trim() || TENDER_PACKAGE_DOC_LABELS[packageDocType],
+      });
+
+      if (rpcErr) {
+        await client.storage.from('fgi-tender-packages').remove([storagePath]);
+        if (rpcErr.code === 'PGRST202' || /attach_tender_package_document/i.test(rpcErr.message)) {
+          throw new Error(
+            'Jalankan migrasi supabase/migrations/011_tender_packages_and_admin_mgmt.sql di Supabase SQL Editor.'
+          );
+        }
+        throw new Error(rpcErr.message);
+      }
+
+      const saved = data as ProcurementTenderDocument;
+      setPackageDocsByTender((prev) => ({
+        ...prev,
+        [packageModalTender.id]: [...(prev[packageModalTender.id] ?? []), saved],
+      }));
+      setPackageDocLabel('');
+      onNotify('success', 'Lampiran paket tender ditambahkan', file.name);
+    } catch (err) {
+      onNotify('error', 'Gagal mengunggah lampiran', formatSupabaseError(err));
+    } finally {
+      setUploadingPackageDoc(false);
+    }
+  };
+
+  const handleDeletePackageDoc = async (doc: ProcurementTenderDocument) => {
+    setDeletingPackageDocId(doc.id);
+    try {
+      const client = requireSupabase();
+      const { data: pathData, error } = await client.rpc('delete_tender_package_document', {
+        p_document_id: doc.id,
+      });
+      if (error) throw new Error(error.message);
+      await client.storage
+        .from('fgi-tender-packages')
+        .remove([(pathData as string | null) ?? doc.storage_path]);
+      setPackageDocsByTender((prev) => ({
+        ...prev,
+        [doc.tender_id]: (prev[doc.tender_id] ?? []).filter((d) => d.id !== doc.id),
+      }));
+      onNotify('success', 'Lampiran paket dihapus', doc.original_filename);
+    } catch (err) {
+      onNotify('error', 'Gagal menghapus lampiran', formatSupabaseError(err));
+    } finally {
+      setDeletingPackageDocId(null);
+    }
+  };
+
+  const handlePreviewPackageDoc = async (doc: ProcurementTenderDocument) => {
+    setPreviewingId(doc.id);
+    try {
+      const url = await getTenderPackageSignedUrl(doc.storage_path);
+      setPreviewDoc({
+        title: doc.doc_label || TENDER_PACKAGE_DOC_LABELS[doc.doc_type],
+        filename: doc.original_filename,
+        mimeType: doc.mime_type,
+        url,
+      });
+    } catch (err) {
+      onNotify('error', 'Gagal memuat pratinjau', formatSupabaseError(err));
+    } finally {
+      setPreviewingId(null);
+    }
+  };
+
+  const handleDownloadPackageDoc = async (doc: ProcurementTenderDocument) => {
+    try {
+      const url = await getTenderPackageSignedUrl(doc.storage_path, doc.original_filename);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = doc.original_filename;
+      link.rel = 'noopener noreferrer';
+      link.target = '_blank';
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+    } catch (err) {
+      onNotify('error', 'Gagal mengunduh lampiran', formatSupabaseError(err));
+    }
+  };
+
+  const handlePreviewBidderDoc = async (doc: ProcurementBidDocument) => {
+    setPreviewingId(doc.id);
+    try {
+      const url = await getTenderDocumentSignedUrl(doc.storage_path);
+      setPreviewDoc({
+        title:
+          doc.doc_type === 'LAINNYA' && doc.doc_label
+            ? doc.doc_label
+            : BID_DOC_TYPE_LABELS[doc.doc_type],
+        filename: doc.original_filename,
+        mimeType: doc.mime_type,
+        url,
+      });
+    } catch (err) {
+      onNotify('error', 'Gagal memuat pratinjau dokumen', formatSupabaseError(err));
+    } finally {
+      setPreviewingId(null);
+    }
+  };
 
   const loadBidsForTender = async (tender: ProcurementTender) => {
     setSelectedTender(tender);
@@ -287,27 +508,57 @@ export const AdminTendersPage: React.FC<AdminTendersPageProps> = ({ onNotify }) 
     return { lowest, avg, topCombined };
   }, [comparedBids]);
 
+  const openExportModal = (mode: 'minutes' | 'announcement') => {
+    if (!selectedTender) return;
+    setExportDocMode(mode);
+    setExportMinutesNumber(
+      buildDefaultMinutesNumber(
+        selectedTender.tender_number,
+        mode === 'minutes' ? 'BA-EVAL' : 'PENG-WIN'
+      )
+    );
+    setExportNotes('');
+    setExportModalOpen(true);
+  };
+
   const handleExportReport = async () => {
     if (!selectedTender || comparedBids.length === 0) return;
     setExportingReport(true);
     try {
       const catName =
         categories.find((c) => c.id === selectedTender.category_id)?.name ?? 'Semua Kategori Aktif';
-      await generateTenderAwardReportPDF({
-        tender: selectedTender,
-        categoryName: catName,
-        rows: comparedBids,
-        generatedByName: adminProfile?.full_name ?? 'Tim Pengadaan FGI',
-      });
-      onNotify(
-        'success',
-        'Berita Acara PDF berhasil diekspor',
-        `Berita_Acara_Tender_${selectedTender.tender_number}.pdf`
-      );
+
+      if (exportDocMode === 'announcement') {
+        const winner = comparedBids.find((r) => r.status === 'AWARDED') ?? comparedBids[0];
+        if (!winner) throw new Error('Belum ada pemenang atau kandidat penawar.');
+        const filename = await generateWinnerAnnouncementPDF({
+          tender: selectedTender,
+          categoryName: catName,
+          winner,
+          announcementNumber: exportMinutesNumber.trim() || undefined,
+          notes: exportNotes.trim() || undefined,
+          signerName: adminProfile?.full_name ?? 'Manajemen Pengadaan FGI',
+        });
+        setExportModalOpen(false);
+        onNotify('success', 'Pengumuman Pemenang PDF berhasil diekspor', filename);
+      } else {
+        const filename = await generateTenderAwardReportPDF({
+          tender: selectedTender,
+          categoryName: catName,
+          rows: comparedBids,
+          generatedByName: adminProfile?.full_name ?? 'Tim Pengadaan FGI',
+          minutesNumber: exportMinutesNumber.trim() || undefined,
+          notes: exportNotes.trim() || undefined,
+          packageDocs: packageDocsByTender[selectedTender.id] ?? [],
+          bidDocsByCompany: bidDocumentsByCompany,
+        });
+        setExportModalOpen(false);
+        onNotify('success', 'Berita Acara Evaluasi PDF berhasil diekspor', filename);
+      }
     } catch (err) {
       onNotify(
         'error',
-        'Gagal mengekspor Berita Acara PDF',
+        'Gagal mengekspor dokumen PDF',
         err instanceof Error ? err.message : undefined
       );
     } finally {
@@ -541,6 +792,18 @@ export const AdminTendersPage: React.FC<AdminTendersPageProps> = ({ onNotify }) 
                       <td className={`py-3 px-4 font-semibold ${st.textClass}`}>{st.label}</td>
                       <td className="py-3 px-4 text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPackageModalTender(t);
+                              setPackageDocType('RKS');
+                              setPackageDocLabel('');
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 border border-[#DFE4EC] text-[#0B1F3A] rounded hover:bg-slate-50 tabular-nums"
+                          >
+                            <Paperclip className="w-3 h-3 text-[#936D21]" />
+                            <span>Lampiran ({(packageDocsByTender[t.id] ?? []).length})</span>
+                          </button>
                           {canManage && canEditTender(t.status) && (
                             <button
                               type="button"
@@ -629,13 +892,20 @@ export const AdminTendersPage: React.FC<AdminTendersPageProps> = ({ onNotify }) 
                   <button
                     type="button"
                     disabled={exportingReport}
-                    onClick={handleExportReport}
+                    onClick={() => openExportModal('minutes')}
                     className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold bg-[#B88A2E] hover:bg-[#936D21] text-white rounded-md disabled:opacity-50"
                   >
                     <FileDown className="w-3.5 h-3.5" />
-                    <span>
-                      {exportingReport ? 'Mengekspor...' : 'Ekspor Berita Acara (PDF)'}
-                    </span>
+                    <span>Berita Acara (PDF)</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={exportingReport}
+                    onClick={() => openExportModal('announcement')}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[#0B1F3A] hover:bg-[#153156] text-white rounded-md disabled:opacity-50"
+                  >
+                    <Award className="w-3.5 h-3.5" />
+                    <span>Pengumuman (PDF)</span>
                   </button>
                 </>
               )}
@@ -986,20 +1256,226 @@ export const AdminTendersPage: React.FC<AdminTendersPageProps> = ({ onNotify }) 
                     {doc.original_filename} · {formatFileSize(doc.file_size_bytes)}
                   </p>
                 </div>
-                <button
-                  type="button"
-                  disabled={downloadingBidDocId === doc.id}
-                  onClick={() => handleDownloadBidderDoc(doc)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[#0B1F3A] text-white rounded hover:bg-[#153156] disabled:opacity-50 shrink-0"
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  <span>{downloadingBidDocId === doc.id ? 'Membuka...' : 'Unduh'}</span>
-                </button>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {isInlinePreviewable(doc.mime_type, doc.original_filename) && (
+                    <button
+                      type="button"
+                      disabled={previewingId === doc.id}
+                      onClick={() => handlePreviewBidderDoc(doc)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold border border-[#0B1F3A] text-[#0B1F3A] rounded hover:bg-slate-50 disabled:opacity-50"
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      <span>{previewingId === doc.id ? 'Memuat...' : 'Pratinjau'}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={downloadingBidDocId === doc.id}
+                    onClick={() => handleDownloadBidderDoc(doc)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[#0B1F3A] text-white rounded hover:bg-[#153156] disabled:opacity-50"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>{downloadingBidDocId === doc.id ? 'Membuka...' : 'Unduh'}</span>
+                  </button>
+                </div>
               </div>
             ))}
           </div>
         )}
       </ConfirmModal>
+
+      {/* Admin Tender Package Attachments Modal (RKS, BOQ Kosong, Gambar Kerja) */}
+      <ConfirmModal
+        open={Boolean(packageModalTender)}
+        title={
+          packageModalTender ? `Lampiran Paket — ${packageModalTender.tender_number}` : ''
+        }
+        description={
+          packageModalTender
+            ? `Unggah RKS, BOQ kosong, gambar kerja (DED), atau lampiran pendukung untuk ${packageModalTender.title}.`
+            : ''
+        }
+        confirmLabel="Tutup"
+        cancelLabel="Kembali"
+        maxWidthClass="max-w-2xl"
+        onConfirm={() => setPackageModalTender(null)}
+        onClose={() => setPackageModalTender(null)}
+      >
+        <div className="space-y-4 max-h-[65vh] overflow-y-auto pr-1">
+          {packageModalTender && canManage && canEditTender(packageModalTender.status) && (
+            <div className="p-4 bg-[#F4F6F9]/80 border border-[#DFE4EC] rounded-lg space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Jenis Dokumen Paket
+                  </label>
+                  <select
+                    value={packageDocType}
+                    onChange={(e) => setPackageDocType(e.target.value as TenderDocumentType)}
+                    className="w-full px-3 py-2 text-xs border border-[#DFE4EC] rounded-md bg-white"
+                  >
+                    {(Object.keys(TENDER_PACKAGE_DOC_LABELS) as TenderDocumentType[]).map((key) => (
+                      <option key={key} value={key}>
+                        {TENDER_PACKAGE_DOC_LABELS[key]}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Label Dokumen (Opsional)
+                  </label>
+                  <input
+                    type="text"
+                    value={packageDocLabel}
+                    onChange={(e) => setPackageDocLabel(e.target.value)}
+                    placeholder="Mis. Gambar Struktur Rev.02"
+                    className="w-full px-3 py-2 text-xs border border-[#DFE4EC] rounded-md bg-white"
+                  />
+                </div>
+              </div>
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                <p className="text-[11px] text-slate-500">
+                  Format PDF, Excel, Word, JPG, PNG, atau ZIP — maks. 25 MB per file.
+                </p>
+                <input
+                  id="admin-pkg-doc-upload"
+                  type="file"
+                  accept={TENDER_PACKAGE_ACCEPT}
+                  className="hidden"
+                  disabled={uploadingPackageDoc}
+                  onChange={(e) => {
+                    const file = e.target.files?.[0] ?? null;
+                    e.target.value = '';
+                    handleUploadPackageDoc(file);
+                  }}
+                />
+                <label
+                  htmlFor="admin-pkg-doc-upload"
+                  className={`inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-[#0B1F3A] text-white rounded-md hover:bg-[#153156] cursor-pointer whitespace-nowrap ${
+                    uploadingPackageDoc ? 'opacity-60 pointer-events-none' : ''
+                  }`}
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>{uploadingPackageDoc ? 'Mengunggah...' : 'Unggah Lampiran'}</span>
+                </label>
+              </div>
+            </div>
+          )}
+
+          {packageModalTender && (packageDocsByTender[packageModalTender.id] ?? []).length === 0 ? (
+            <p className="text-xs text-slate-500 text-center py-6">
+              Belum ada lampiran RKS, BOQ kosong, atau gambar kerja pada paket ini.
+            </p>
+          ) : (
+            <div className="divide-y divide-[#DFE4EC] border border-[#DFE4EC] rounded-lg overflow-hidden">
+              {(packageDocsByTender[packageModalTender?.id ?? ''] ?? []).map((doc) => (
+                <div
+                  key={doc.id}
+                  className="p-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 text-xs bg-white"
+                >
+                  <div className="min-w-0">
+                    <p className="font-semibold text-[#0B1F3A]">
+                      {doc.doc_label || TENDER_PACKAGE_DOC_LABELS[doc.doc_type]}
+                    </p>
+                    <p className="text-[11px] font-mono text-slate-500 truncate mt-0.5">
+                      {doc.original_filename} · {formatFileSize(doc.file_size_bytes)}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {isInlinePreviewable(doc.mime_type, doc.original_filename) && (
+                      <button
+                        type="button"
+                        disabled={previewingId === doc.id}
+                        onClick={() => handlePreviewPackageDoc(doc)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold border border-[#0B1F3A] text-[#0B1F3A] rounded hover:bg-slate-50 disabled:opacity-50"
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                        <span>{previewingId === doc.id ? 'Memuat...' : 'Pratinjau'}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => handleDownloadPackageDoc(doc)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold bg-[#0B1F3A] text-white rounded hover:bg-[#153156]"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>Unduh</span>
+                    </button>
+                    {packageModalTender && canManage && canEditTender(packageModalTender.status) && (
+                      <button
+                        type="button"
+                        disabled={deletingPackageDocId === doc.id}
+                        onClick={() => handleDeletePackageDoc(doc)}
+                        title="Hapus Lampiran"
+                        className="p-1.5 text-rose-600 border border-rose-200 rounded hover:bg-rose-50 disabled:opacity-50"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </ConfirmModal>
+
+      <ConfirmModal
+        open={Boolean(exportModalOpen && selectedTender)}
+        title={
+          exportDocMode === 'minutes'
+            ? 'Ekspor Berita Acara Evaluasi Penawaran (PDF)'
+            : 'Ekspor Surat Pengumuman Pemenang (PDF)'
+        }
+        description={
+          exportDocMode === 'minutes'
+            ? 'Menghasilkan arsip resmi FGI berformat A4 Landscape lengkap dengan matriks skor, kelengkapan dokumen RAB/AHSP/TS/MK, lampiran acuan paket, serta blok tanda tangan 3 kolom.'
+            : 'Menghasilkan surat pengumuman pemenang resmi A4 Portrait tanpa menampilkan harga maupun skor peserta lain (aman untuk publikasi).'
+        }
+        confirmLabel={exportingReport ? 'Mengekspor...' : 'Unduh PDF Resmi'}
+        variant={exportDocMode === 'minutes' ? 'gold' : 'navy'}
+        loading={exportingReport}
+        onConfirm={handleExportReport}
+        onClose={() => setExportModalOpen(false)}
+      >
+        <div className="space-y-3.5">
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+              Nomor Dokumen Resmi
+            </label>
+            <input
+              type="text"
+              value={exportMinutesNumber}
+              onChange={(e) => setExportMinutesNumber(e.target.value)}
+              placeholder={
+                exportDocMode === 'minutes' ? 'BA-EVAL/FGI/2026/00001' : 'PENG-WIN/FGI/2026/00001'
+              }
+              className="w-full px-3 py-2 text-sm font-mono border border-[#DFE4EC] rounded-md"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+              {exportDocMode === 'minutes'
+                ? 'Catatan & Rekomendasi Panitia (Opsional)'
+                : 'Keterangan Tambahan Pengumuman (Opsional)'}
+            </label>
+            <textarea
+              rows={3}
+              value={exportNotes}
+              onChange={(e) => setExportNotes(e.target.value)}
+              placeholder={
+                exportDocMode === 'minutes'
+                  ? 'Contoh: Seluruh dokumen teknis memenuhi spesifikasi RKS dan harga berada di bawah HPS.'
+                  : 'Contoh: Masa sanggah berlaku 3 hari kerja setelah tanggal pengumuman ini.'
+              }
+              className="w-full px-3 py-2 text-sm border border-[#DFE4EC] rounded-md"
+            />
+          </div>
+        </div>
+      </ConfirmModal>
+
+      <DocumentPreviewModal doc={previewDoc} onClose={() => setPreviewDoc(null)} />
     </div>
   );
 };

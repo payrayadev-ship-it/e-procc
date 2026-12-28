@@ -387,6 +387,27 @@ export interface ProcurementBidDocument {
   updated_at: string;
 }
 
+export type TenderDocumentType =
+  | 'RKS'
+  | 'BOQ_KOSONG'
+  | 'GAMBAR_KERJA'
+  | 'LAINNYA';
+
+export interface ProcurementTenderDocument {
+  id: string;
+  tender_id: string;
+  doc_type: TenderDocumentType;
+  doc_label: string | null;
+  storage_bucket: string;
+  storage_path: string;
+  original_filename: string;
+  mime_type: string;
+  file_size_bytes: number;
+  uploaded_by: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface ContractorWithRelations extends ContractorCompany {
   category_name?: string;
   scope_names?: string[];
