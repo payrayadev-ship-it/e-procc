@@ -10,7 +10,7 @@
 
 ## 2. Jalankan SQL Migrations (Idempotent)
 
-Jalankan keenam file berikut **secara berurutan** di **Supabase SQL Editor** (atau menggunakan `supabase db push`):
+Jalankan kedelapan file berikut **secara berurutan** di **Supabase SQL Editor** (atau menggunakan `supabase db push`):
 
 1. `supabase/migrations/001_schema.sql`
    - Membuat 14 tabel inti kontraktor + tabel isolasi finansial `contractor_financial_profiles` + view E-Procurement `v_approved_contractors_for_tender`.
@@ -31,6 +31,11 @@ Jalankan keenam file berikut **secara berurutan** di **Supabase SQL Editor** (at
 6. `supabase/migrations/006_certificate_verification.sql`
    - Membuat tabel `contractor_certificates` dengan token QR acak kriptografis, kode verifikasi singkat (`FGI-XXXX-XXXX`), dan sidik jari SHA-256.
    - Menambahkan RPC `issue_or_get_contractor_certificate`, `revoke_contractor_certificate`, dan RPC publik `verify_contractor_certificate` (tanpa membuka NPWP/kontak PIC/data keuangan).
+7. `supabase/migrations/007_expiry_reminders.sql`
+   - Menambahkan RPC `get_expiring_documents_report` untuk memantau dokumen kedaluwarsa atau hampir kedaluwarsa (≤ 30 hari) dengan tetap menyembunyikan dokumen keuangan dari peran non-keuangan.
+   - Menambahkan RPC `send_document_expiry_reminder` untuk mengirim pengingat resmi langsung ke notifikasi kontraktor beserta pencatatan audit.
+8. `supabase/migrations/008_public_read_directory.sql`
+   - Membuka akses baca publik (tanpa login) secara **aman** melalui RPC `get_public_approved_contractors`, `get_public_open_tenders`, dan `get_public_portal_stats` tanpa membuka tabel sensitif (NPWP, NIB, kontak PIC, dokumen privat, nilai penawaran, maupun data keuangan tetap terlindungi RLS).
 
 ## 3. Konfigurasi Supabase Auth
 

@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { Plus, Gavel, Award, Lock, Globe } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Plus, Gavel, Award, Lock, Globe, FileDown, ArrowUpDown } from 'lucide-react';
 import { ProcurementBid, ProcurementTender, TenderType } from '../../types/contractor';
 import { useAuth } from '../../context/AuthContext';
 import { requireSupabase } from '../../lib/supabase';
@@ -10,10 +10,18 @@ import {
   TENDER_STATUS_LABELS,
   TENDER_TYPE_LABELS,
 } from '../../lib/constants';
+import { ComparedBidRow, generateTenderAwardReportPDF } from '../../lib/tenderReport';
 import { ConfirmModal } from '../../components/ConfirmModal';
 
 interface AdminTendersPageProps {
   onNotify: (type: 'success' | 'error' | 'info', title: string, description?: string) => void;
+}
+
+interface ReviewScoreRow {
+  company_id: string;
+  review_stage: 'TECHNICAL' | 'FINANCIAL';
+  score: number | null;
+  reviewed_at: string;
 }
 
 export const AdminTendersPage: React.FC<AdminTendersPageProps> = ({ onNotify }) => {
@@ -28,9 +36,17 @@ export const AdminTendersPage: React.FC<AdminTendersPageProps> = ({ onNotify }) 
   const [tenders, setTenders] = useState<ProcurementTender[]>([]);
   const [selectedTender, setSelectedTender] = useState<ProcurementTender | null>(null);
   const [bids, setBids] = useState<ProcurementBid[]>([]);
+  const [reviewScores, setReviewScores] = useState<
+    Record<string, { technical: number | null; financial: number | null }>
+  >({});
+  const [sortMode, setSortMode] = useState<'score' | 'price'>('score');
+  const [loadingBids, setLoadingBids] = useState(false);
+  const [exportingReport, setExportingReport] = useState(false);
   const [loading, setLoading] = useState(true);
   const [showCreate, setShowCreate] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [awardTarget, setAwardTarget] = useState<ComparedBidRow | null>(null);
+  const [awarding, setAwarding] = useState(false);
 
   const [form, setForm] = useState({
     title: '',
@@ -72,6 +88,7 @@ export const AdminTendersPage: React.FC<AdminTendersPageProps> = ({ onNotify }) 
 
   const loadBidsForTender = async (tender: ProcurementTender) => {
     setSelectedTender(tender);
+    setLoadingBids(true);
     try {
       const client = requireSupabase();
       const { data, error } = await client
@@ -84,13 +101,40 @@ export const AdminTendersPage: React.FC<AdminTendersPageProps> = ({ onNotify }) 
       const bidRows = (data as ProcurementBid[]) ?? [];
       if (bidRows.length > 0) {
         const companyIds = bidRows.map((b) => b.company_id);
-        const { data: companies } = await client
-          .from('contractor_companies')
-          .select('id, company_name, registration_number')
-          .in('id', companyIds);
+        const [compRes, revRes] = await Promise.all([
+          client
+            .from('contractor_companies')
+            .select('id, company_name, registration_number')
+            .in('id', companyIds),
+          client
+            .from('contractor_reviews')
+            .select('company_id, review_stage, score, reviewed_at')
+            .in('company_id', companyIds)
+            .in('review_stage', ['TECHNICAL', 'FINANCIAL'])
+            .order('reviewed_at', { ascending: false }),
+        ]);
+
         const map = new Map(
-          (companies ?? []).map((c) => [c.id as string, c as { company_name: string; registration_number: string | null }])
+          (compRes.data ?? []).map((c) => [
+            c.id as string,
+            c as { company_name: string; registration_number: string | null },
+          ])
         );
+
+        const scoresMap: Record<string, { technical: number | null; financial: number | null }> = {};
+        for (const row of (revRes.data ?? []) as ReviewScoreRow[]) {
+          if (!scoresMap[row.company_id]) {
+            scoresMap[row.company_id] = { technical: null, financial: null };
+          }
+          if (row.review_stage === 'TECHNICAL' && scoresMap[row.company_id].technical === null) {
+            scoresMap[row.company_id].technical = row.score !== null ? Number(row.score) : null;
+          }
+          if (row.review_stage === 'FINANCIAL' && scoresMap[row.company_id].financial === null) {
+            scoresMap[row.company_id].financial = row.score !== null ? Number(row.score) : null;
+          }
+        }
+        setReviewScores(scoresMap);
+
         setBids(
           bidRows.map((b) => ({
             ...b,
@@ -100,10 +144,107 @@ export const AdminTendersPage: React.FC<AdminTendersPageProps> = ({ onNotify }) 
         );
       } else {
         setBids([]);
+        setReviewScores({});
       }
     } catch (err) {
       onNotify('error', 'Gagal memuat penawaran', err instanceof Error ? err.message : undefined);
       setBids([]);
+      setReviewScores({});
+    } finally {
+      setLoadingBids(false);
+    }
+  };
+
+  // Compute side-by-side comparison matrix with weighted combined score:
+  // Price 40% (lowestBid / bidAmount * 100) + Technical 35% + Financial 25%
+  // Automatically re-normalized over available components.
+  const comparedBids = useMemo<ComparedBidRow[]>(() => {
+    if (bids.length === 0) return [];
+    const lowestBid = Math.min(...bids.map((b) => Number(b.bid_amount)));
+    const hps = selectedTender?.estimated_budget ? Number(selectedTender.estimated_budget) : null;
+
+    const computed = bids.map((b) => {
+      const amount = Number(b.bid_amount);
+      const priceScore = lowestBid > 0 && amount > 0 ? Math.min((lowestBid / amount) * 100, 100) : 0;
+      const sc = reviewScores[b.company_id];
+      const tech = sc?.technical ?? null;
+      const fin = sc?.financial ?? null;
+
+      let totalWeight = 0.4;
+      let weightedSum = priceScore * 0.4;
+      if (tech !== null) {
+        totalWeight += 0.35;
+        weightedSum += tech * 0.35;
+      }
+      if (fin !== null) {
+        totalWeight += 0.25;
+        weightedSum += fin * 0.25;
+      }
+      const combined = totalWeight > 0 ? Math.round((weightedSum / totalWeight) * 100) / 100 : priceScore;
+      const variance = hps && hps > 0 ? ((amount - hps) / hps) * 100 : null;
+
+      return {
+        id: b.id,
+        company_id: b.company_id,
+        company_name: b.company_name ?? 'Perusahaan',
+        registration_number: b.registration_number ?? null,
+        bid_amount: amount,
+        validity_days: b.validity_days,
+        technical_notes: b.technical_notes,
+        status: b.status,
+        submitted_at: b.submitted_at,
+        variance_percent: variance,
+        price_score: Math.round(priceScore * 100) / 100,
+        technical_score: tech,
+        financial_score: fin,
+        combined_score: combined,
+        rank: 0,
+      };
+    });
+
+    const sorted = [...computed].sort((a, b) =>
+      sortMode === 'score'
+        ? b.combined_score - a.combined_score || a.bid_amount - b.bid_amount
+        : a.bid_amount - b.bid_amount || b.combined_score - a.combined_score
+    );
+
+    return sorted.map((item, idx) => ({ ...item, rank: idx + 1 }));
+  }, [bids, reviewScores, selectedTender, sortMode]);
+
+  const bidSummary = useMemo(() => {
+    if (comparedBids.length === 0) return null;
+    const amounts = comparedBids.map((b) => b.bid_amount);
+    const lowest = Math.min(...amounts);
+    const avg = amounts.reduce((a, b) => a + b, 0) / amounts.length;
+    const topCombined = [...comparedBids].sort((a, b) => b.combined_score - a.combined_score)[0];
+    return { lowest, avg, topCombined };
+  }, [comparedBids]);
+
+  const handleExportReport = async () => {
+    if (!selectedTender || comparedBids.length === 0) return;
+    setExportingReport(true);
+    try {
+      const catName =
+        categories.find((c) => c.id === selectedTender.category_id)?.name ?? 'Semua Kategori Aktif';
+      await generateTenderAwardReportPDF({
+        tender: selectedTender,
+        categoryName: catName,
+        rows: comparedBids,
+        generatedByName: adminProfile?.full_name ?? 'Tim Pengadaan FGI',
+      });
+      onNotify(
+        'success',
+        'Berita Acara PDF berhasil diekspor',
+        `Berita_Acara_Tender_${selectedTender.tender_number}.pdf`
+      );
+    } catch (err) {
+      onNotify(
+        'error',
+        'Gagal mengekspor Berita Acara PDF',
+        err instanceof Error ? err.message : undefined
+      );
+    } finally {
+      setExportingReport(false);
     }
   };
 
@@ -157,25 +298,39 @@ export const AdminTendersPage: React.FC<AdminTendersPageProps> = ({ onNotify }) 
       });
       if (error) throw new Error(error.message);
       await loadTenders();
+      if (selectedTender?.id === tenderId) {
+        setSelectedTender({ ...selectedTender, status });
+      }
       onNotify('success', `Status tender diubah menjadi ${TENDER_STATUS_LABELS[status].label}`);
     } catch (err) {
       onNotify('error', 'Gagal memperbarui status', err instanceof Error ? err.message : undefined);
     }
   };
 
-  const handleAward = async (tenderId: string, companyId: string, companyName: string) => {
+  const confirmAward = async () => {
+    if (!selectedTender || !awardTarget) return;
+    setAwarding(true);
     try {
       const client = requireSupabase();
       const { error } = await client.rpc('award_tender', {
-        p_tender_id: tenderId,
-        p_company_id: companyId,
+        p_tender_id: selectedTender.id,
+        p_company_id: awardTarget.company_id,
       });
       if (error) throw new Error(error.message);
+      const updatedTender: ProcurementTender = {
+        ...selectedTender,
+        status: 'AWARDED',
+        awarded_company_id: awardTarget.company_id,
+      };
+      setSelectedTender(updatedTender);
+      setAwardTarget(null);
       await loadTenders();
-      if (selectedTender) await loadBidsForTender(selectedTender);
-      onNotify('success', 'Pemenang ditetapkan', `${companyName} telah diberi notifikasi resmi.`);
+      await loadBidsForTender(updatedTender);
+      onNotify('success', 'Pemenang ditetapkan', `${awardTarget.company_name} telah diberi notifikasi resmi.`);
     } catch (err) {
       onNotify('error', 'Gagal menetapkan pemenang', err instanceof Error ? err.message : undefined);
+    } finally {
+      setAwarding(false);
     }
   };
 
@@ -187,7 +342,7 @@ export const AdminTendersPage: React.FC<AdminTendersPageProps> = ({ onNotify }) 
             Manajemen Tender &amp; RFQ
           </h1>
           <p className="text-sm text-slate-600 mt-1">
-            Kelola paket pengadaan, pantau penawaran masuk secara rahasia, dan tetapkan pemenang.
+            Kelola paket pengadaan, bandingkan harga &amp; skor evaluasi antar penawar, dan ekspor berita acara pemenang.
           </p>
         </div>
         {canManage && (
@@ -218,6 +373,7 @@ export const AdminTendersPage: React.FC<AdminTendersPageProps> = ({ onNotify }) 
                   <th className="py-3 px-4">Nomor</th>
                   <th className="py-3 px-4">Judul Paket</th>
                   <th className="py-3 px-4">Jenis</th>
+                  <th className="py-3 px-4 text-right">HPS / Estimasi</th>
                   <th className="py-3 px-4">Batas Waktu</th>
                   <th className="py-3 px-4">Status</th>
                   <th className="py-3 px-4 text-right">Aksi</th>
@@ -226,16 +382,25 @@ export const AdminTendersPage: React.FC<AdminTendersPageProps> = ({ onNotify }) 
               <tbody className="divide-y divide-[#DFE4EC]">
                 {tenders.map((t) => {
                   const st = TENDER_STATUS_LABELS[t.status];
+                  const isSelected = selectedTender?.id === t.id;
                   return (
-                    <tr key={t.id} className="hover:bg-[#F4F6F9]/50">
+                    <tr
+                      key={t.id}
+                      className={isSelected ? 'bg-[#FCF9F0]/60' : 'hover:bg-[#F4F6F9]/50'}
+                    >
                       <td className="py-3 px-4 font-mono tabular-nums text-slate-700 whitespace-nowrap">
                         {t.tender_number}
                       </td>
                       <td className="py-3 px-4 font-semibold text-[#0B1F3A]">
                         {t.title}
-                        {t.location && <span className="block font-normal text-slate-500">{t.location}</span>}
+                        {t.location && (
+                          <span className="block font-normal text-slate-500">{t.location}</span>
+                        )}
                       </td>
                       <td className="py-3 px-4">{TENDER_TYPE_LABELS[t.tender_type]}</td>
+                      <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-700 whitespace-nowrap">
+                        {t.estimated_budget ? formatCurrencyIDR(t.estimated_budget) : '—'}
+                      </td>
                       <td className="py-3 px-4 tabular-nums whitespace-nowrap">
                         {formatDateID(t.submission_deadline)}
                       </td>
@@ -265,9 +430,13 @@ export const AdminTendersPage: React.FC<AdminTendersPageProps> = ({ onNotify }) 
                           <button
                             type="button"
                             onClick={() => loadBidsForTender(t)}
-                            className="px-2.5 py-1 font-semibold text-[#0B1F3A] border border-[#DFE4EC] rounded hover:bg-[#0B1F3A] hover:text-white transition-colors"
+                            className={`px-2.5 py-1 font-semibold border rounded transition-colors ${
+                              isSelected
+                                ? 'bg-[#0B1F3A] text-white border-[#0B1F3A]'
+                                : 'text-[#0B1F3A] border-[#DFE4EC] hover:bg-[#0B1F3A] hover:text-white'
+                            }`}
                           >
-                            Penawaran
+                            Bandingkan
                           </button>
                         </div>
                       </td>
@@ -280,79 +449,197 @@ export const AdminTendersPage: React.FC<AdminTendersPageProps> = ({ onNotify }) 
         )}
       </div>
 
-      {/* Bids Panel */}
+      {/* Side-by-side Bid Comparison Matrix */}
       {selectedTender && (
         <div className="bg-white border border-[#DFE4EC] rounded-lg overflow-hidden">
-          <div className="px-6 py-4 border-b border-[#DFE4EC] flex items-center justify-between gap-4">
+          <div className="px-6 py-4 border-b border-[#DFE4EC] flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
             <div>
               <h2 className="font-display font-semibold text-base text-[#0B1F3A]">
-                Penawaran Masuk — {selectedTender.tender_number}
+                Perbandingan Harga &amp; Skor Penawar — {selectedTender.tender_number}
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">{selectedTender.title}</p>
             </div>
-            <button
-              type="button"
-              onClick={() => setSelectedTender(null)}
-              className="text-xs font-semibold text-slate-600 hover:text-[#0B1F3A]"
-            >
-              Tutup
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              {comparedBids.length > 0 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setSortMode((m) => (m === 'score' ? 'price' : 'score'))}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-white border border-[#DFE4EC] text-[#0B1F3A] rounded-md hover:bg-slate-50"
+                  >
+                    <ArrowUpDown className="w-3.5 h-3.5" />
+                    <span>
+                      Urut: {sortMode === 'score' ? 'Skor Gabungan Tertinggi' : 'Harga Terendah'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={exportingReport}
+                    onClick={handleExportReport}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold bg-[#B88A2E] hover:bg-[#936D21] text-white rounded-md disabled:opacity-50"
+                  >
+                    <FileDown className="w-3.5 h-3.5" />
+                    <span>
+                      {exportingReport ? 'Mengekspor...' : 'Ekspor Berita Acara (PDF)'}
+                    </span>
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                onClick={() => setSelectedTender(null)}
+                className="text-xs font-semibold text-slate-600 hover:text-[#0B1F3A] px-2"
+              >
+                Tutup
+              </button>
+            </div>
           </div>
-          {bids.length === 0 ? (
+
+          {/* Summary Strip */}
+          {bidSummary && (
+            <div className="grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-[#DFE4EC] border-b border-[#DFE4EC] bg-[#F4F6F9]/60 text-xs">
+              <div className="p-4">
+                <p className="text-slate-500">HPS / Estimasi</p>
+                <p className="font-mono font-bold text-[#0B1F3A] mt-0.5 tabular-nums">
+                  {selectedTender.estimated_budget
+                    ? formatCurrencyIDR(selectedTender.estimated_budget)
+                    : '—'}
+                </p>
+              </div>
+              <div className="p-4">
+                <p className="text-slate-500">Penawaran Terendah</p>
+                <p className="font-mono font-bold text-emerald-700 mt-0.5 tabular-nums">
+                  {formatCurrencyIDR(bidSummary.lowest)}
+                </p>
+              </div>
+              <div className="p-4">
+                <p className="text-slate-500">Rata-rata Penawaran</p>
+                <p className="font-mono font-bold text-[#0B1F3A] mt-0.5 tabular-nums">
+                  {formatCurrencyIDR(bidSummary.avg)}
+                </p>
+              </div>
+              <div className="p-4">
+                <p className="text-slate-500">Skor Gabungan Tertinggi</p>
+                <p className="font-semibold text-[#936D21] mt-0.5 truncate">
+                  {bidSummary.topCombined.company_name}{' '}
+                  <span className="font-mono tabular-nums">
+                    ({bidSummary.topCombined.combined_score.toFixed(1)})
+                  </span>
+                </p>
+              </div>
+            </div>
+          )}
+
+          {loadingBids ? (
+            <div className="p-8 h-32 animate-pulse bg-slate-50" />
+          ) : comparedBids.length === 0 ? (
             <p className="text-sm text-slate-500 text-center py-8">
               Belum ada penawaran masuk untuk paket ini.
             </p>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse text-xs">
-                <thead>
-                  <tr className="bg-[#F4F6F9] border-b border-[#DFE4EC] font-semibold text-slate-600">
-                    <th className="py-3 px-4">Kontraktor</th>
-                    <th className="py-3 px-4 text-right">Nilai Penawaran</th>
-                    <th className="py-3 px-4">Berlaku</th>
-                    <th className="py-3 px-4">Catatan Teknis</th>
-                    <th className="py-3 px-4">Status</th>
-                    {canAward && <th className="py-3 px-4 text-right">Keputusan</th>}
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#DFE4EC]">
-                  {bids.map((b) => (
-                    <tr key={b.id}>
-                      <td className="py-3 px-4">
-                        <p className="font-semibold text-[#0B1F3A]">{b.company_name}</p>
-                        <p className="font-mono text-[11px] text-slate-500">
-                          {b.registration_number ?? '—'}
-                        </p>
-                      </td>
-                      <td className="py-3 px-4 text-right font-mono font-semibold text-[#0B1F3A] tabular-nums">
-                        {formatCurrencyIDR(b.bid_amount)}
-                      </td>
-                      <td className="py-3 px-4 tabular-nums">{b.validity_days} hari</td>
-                      <td className="py-3 px-4 text-slate-600 max-w-xs">{b.technical_notes ?? '—'}</td>
-                      <td className={`py-3 px-4 font-semibold ${BID_STATUS_LABELS[b.status].textClass}`}>
-                        {BID_STATUS_LABELS[b.status].label}
-                      </td>
-                      {canAward && (
-                        <td className="py-3 px-4 text-right">
-                          {selectedTender.status !== 'AWARDED' && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                handleAward(selectedTender.id, b.company_id, b.company_name ?? '')
-                              }
-                              className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold bg-[#B88A2E] text-white rounded hover:bg-[#936D21]"
-                            >
-                              <Award className="w-3.5 h-3.5" />
-                              <span>Tetapkan Pemenang</span>
-                            </button>
-                          )}
-                        </td>
-                      )}
+            <>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="bg-[#F4F6F9] border-b border-[#DFE4EC] font-semibold text-slate-600">
+                      <th className="py-3 px-4 text-center">Rank</th>
+                      <th className="py-3 px-4">Kontraktor</th>
+                      <th className="py-3 px-4 text-right">Nilai Penawaran</th>
+                      <th className="py-3 px-4 text-right">vs HPS</th>
+                      <th className="py-3 px-4 text-right">Skor Harga</th>
+                      <th className="py-3 px-4 text-right">Teknis</th>
+                      <th className="py-3 px-4 text-right">Keuangan</th>
+                      <th className="py-3 px-4 text-right">Skor Gab.</th>
+                      <th className="py-3 px-4">Status</th>
+                      {canAward && <th className="py-3 px-4 text-right">Keputusan</th>}
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                  </thead>
+                  <tbody className="divide-y divide-[#DFE4EC]">
+                    {comparedBids.map((b) => {
+                      const isWinner = b.status === 'AWARDED';
+                      const isTop = b.rank === 1 && selectedTender.status !== 'AWARDED';
+                      return (
+                        <tr
+                          key={b.id}
+                          className={
+                            isWinner
+                              ? 'bg-emerald-50/50'
+                              : isTop
+                              ? 'bg-[#FCF9F0]/60'
+                              : 'hover:bg-[#F4F6F9]/40'
+                          }
+                        >
+                          <td className="py-3 px-4 text-center font-mono font-bold text-[#0B1F3A] tabular-nums">
+                            #{b.rank}
+                          </td>
+                          <td className="py-3 px-4">
+                            <p className="font-semibold text-[#0B1F3A]">{b.company_name}</p>
+                            <p className="font-mono text-[11px] text-slate-500">
+                              {b.registration_number ?? '—'} · Berlaku {b.validity_days} hr
+                            </p>
+                            {b.technical_notes && (
+                              <p className="text-[11px] text-slate-500 mt-0.5 max-w-xs truncate">
+                                {b.technical_notes}
+                              </p>
+                            )}
+                          </td>
+                          <td className="py-3 px-4 text-right font-mono font-semibold text-[#0B1F3A] tabular-nums whitespace-nowrap">
+                            {formatCurrencyIDR(b.bid_amount)}
+                          </td>
+                          <td
+                            className={`py-3 px-4 text-right font-mono tabular-nums whitespace-nowrap ${
+                              b.variance_percent === null
+                                ? 'text-slate-400'
+                                : b.variance_percent <= 0
+                                ? 'text-emerald-700 font-semibold'
+                                : 'text-amber-700 font-semibold'
+                            }`}
+                          >
+                            {b.variance_percent === null
+                              ? '—'
+                              : `${b.variance_percent > 0 ? '+' : ''}${b.variance_percent.toFixed(1)}%`}
+                          </td>
+                          <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-700">
+                            {b.price_score.toFixed(1)}
+                          </td>
+                          <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-700">
+                            {b.technical_score !== null ? b.technical_score.toFixed(1) : '—'}
+                          </td>
+                          <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-700">
+                            {b.financial_score !== null ? b.financial_score.toFixed(1) : '—'}
+                          </td>
+                          <td className="py-3 px-4 text-right font-mono font-bold text-[#936D21] tabular-nums">
+                            {b.combined_score.toFixed(2)}
+                          </td>
+                          <td
+                            className={`py-3 px-4 font-semibold whitespace-nowrap ${BID_STATUS_LABELS[b.status].textClass}`}
+                          >
+                            {BID_STATUS_LABELS[b.status].label}
+                          </td>
+                          {canAward && (
+                            <td className="py-3 px-4 text-right whitespace-nowrap">
+                              {selectedTender.status !== 'AWARDED' && (
+                                <button
+                                  type="button"
+                                  onClick={() => setAwardTarget(b)}
+                                  className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold bg-[#B88A2E] text-white rounded hover:bg-[#936D21]"
+                                >
+                                  <Award className="w-3.5 h-3.5" />
+                                  <span>Tetapkan</span>
+                                </button>
+                              )}
+                            </td>
+                          )}
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+              <div className="px-6 py-3 bg-[#F4F6F9] border-t border-[#DFE4EC] text-[11px] text-slate-500">
+                Pembobotan Skor Gabungan: Harga 40% (penawaran terendah = 100) · Evaluasi Teknis 35% · Evaluasi Keuangan 25% (dinormalisasi otomatis atas komponen skor yang tersedia).
+              </div>
+            </>
           )}
         </div>
       )}
@@ -418,7 +705,7 @@ export const AdminTendersPage: React.FC<AdminTendersPageProps> = ({ onNotify }) 
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">Estimasi Anggaran (IDR)</label>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Estimasi Anggaran / HPS (IDR)</label>
               <input
                 type="number"
                 min={0}
@@ -457,6 +744,22 @@ export const AdminTendersPage: React.FC<AdminTendersPageProps> = ({ onNotify }) 
           </label>
         </div>
       </ConfirmModal>
+
+      {/* Award Winner Confirmation Modal */}
+      <ConfirmModal
+        open={Boolean(awardTarget && selectedTender)}
+        title="Konfirmasi Penetapan Pemenang Tender"
+        description={
+          awardTarget && selectedTender
+            ? `${awardTarget.company_name} (${formatCurrencyIDR(awardTarget.bid_amount)}, skor gabungan ${awardTarget.combined_score.toFixed(2)}) akan ditetapkan sebagai pemenang ${selectedTender.tender_number}. Penawar lain otomatis berstatus Tidak Terpilih.`
+            : ''
+        }
+        confirmLabel="Tetapkan Pemenang"
+        variant="gold"
+        loading={awarding}
+        onConfirm={confirmAward}
+        onClose={() => setAwardTarget(null)}
+      />
     </div>
   );
 };

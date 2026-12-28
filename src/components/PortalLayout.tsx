@@ -20,6 +20,7 @@ import { AppRoute } from '../types/contractor';
 import { useAuth } from '../context/AuthContext';
 import { ROLE_LABELS } from '../lib/constants';
 import { FgiLogo } from './FgiLogo';
+import { NotificationBell } from './NotificationBell';
 
 interface NavItem {
   route: AppRoute;
@@ -213,7 +214,8 @@ export const PortalLayout: React.FC<PortalLayoutProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-4 shrink-0">
+          <div className="flex items-center gap-3 sm:gap-4 shrink-0">
+            <NotificationBell mode={mode} onNavigate={onNavigate} />
             <span className="hidden sm:inline text-xs text-slate-600 truncate max-w-[200px]">
               {user?.email}
             </span>

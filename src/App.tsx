@@ -262,7 +262,11 @@ function AppShell() {
     case 'admin-dashboard':
       content = (
         <PortalLayout mode="admin" currentRoute={route} breadcrumb="Ringkasan" onNavigate={navigate}>
-          <AdminDashboard onNavigate={navigate} onOpenContractor={handleOpenContractor} />
+          <AdminDashboard
+            onNavigate={navigate}
+            onOpenContractor={handleOpenContractor}
+            onNotify={notify}
+          />
         </PortalLayout>
       );
       break;
