@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React from 'react';
 import {
   ArrowRight,
   Building2,
@@ -7,41 +7,16 @@ import {
   ShieldCheck,
   SearchCheck,
   LogIn,
-  Gavel,
 } from 'lucide-react';
-import { AppRoute, TenderType } from '../types/contractor';
+import { AppRoute } from '../types/contractor';
 import {
   FGI_ASSETS,
-  formatDateID,
   PROGRESS_STEPS,
   PUBLIC_CATEGORIES,
   PUBLIC_SCOPES,
-  TENDER_TYPE_LABELS,
 } from '../lib/constants';
-import { isSupabaseConfigured, requireSupabase } from '../lib/supabase';
 import { FgiLogo } from '../components/FgiLogo';
 import { SupabaseConfigBanner } from '../components/SupabaseConfigBanner';
-
-interface PublicContractorRow {
-  registration_number: string;
-  company_name: string;
-  legal_entity_type: string;
-  category_name: string;
-  scope_names: string[];
-  city: string | null;
-  province: string | null;
-  valid_until: string | null;
-}
-
-interface PublicTenderRow {
-  tender_number: string;
-  title: string;
-  tender_type: TenderType;
-  category_name: string;
-  location: string | null;
-  submission_deadline: string;
-  description: string;
-}
 
 interface LandingPageProps {
   onNavigate: (route: AppRoute) => void;
@@ -54,54 +29,6 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   isAuthenticated,
   isAdmin,
 }) => {
-  const [publicTab, setPublicTab] = useState<'contractors' | 'tenders'>('contractors');
-  const [publicContractors, setPublicContractors] = useState<PublicContractorRow[]>([]);
-  const [publicTenders, setPublicTenders] = useState<PublicTenderRow[]>([]);
-  const [loadingPublic, setLoadingPublic] = useState(isSupabaseConfigured);
-
-  const [publicMigrationPending, setPublicMigrationPending] = useState(false);
-
-  useEffect(() => {
-    if (!isSupabaseConfigured) {
-      setLoadingPublic(false);
-      return;
-    }
-    let active = true;
-    const isMissingRpc = (err: { code?: string; message?: string } | null) =>
-      Boolean(
-        err &&
-          (err.code === 'PGRST202' ||
-            /could not find the function|does not exist|404/i.test(err.message ?? ''))
-      );
-
-    const loadPublic = async () => {
-      setLoadingPublic(true);
-      try {
-        const client = requireSupabase();
-        const [ctrRes, tndRes] = await Promise.all([
-          client.rpc('get_public_approved_contractors'),
-          client.rpc('get_public_open_tenders'),
-        ]);
-        if (!active) return;
-        const missing = isMissingRpc(ctrRes.error) || isMissingRpc(tndRes.error);
-        setPublicMigrationPending(missing);
-        if (!ctrRes.error && Array.isArray(ctrRes.data)) {
-          setPublicContractors(ctrRes.data as PublicContractorRow[]);
-        }
-        if (!tndRes.error && Array.isArray(tndRes.data)) {
-          setPublicTenders(tndRes.data as PublicTenderRow[]);
-        }
-      } catch {
-        if (active) setPublicMigrationPending(true);
-      } finally {
-        if (active) setLoadingPublic(false);
-      }
-    };
-    loadPublic();
-    return () => {
-      active = false;
-    };
-  }, []);
 
   return (
     <div className="min-h-screen bg-white text-[#0F172A] flex flex-col">
@@ -460,148 +387,6 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 <p className="text-sm text-slate-600 mt-1 leading-relaxed">{item.description}</p>
               </div>
             ))}
-          </div>
-
-          {/* Live Public Directory (Non-sensitive data only) */}
-          <div id="direktori-publik" className="mt-16 pt-12 border-t border-[#DFE4EC]">
-            <div className="flex flex-col md:flex-row md:items-end md:justify-between gap-4 mb-6">
-              <div>
-                <p className="text-xs font-semibold text-[#936D21] tracking-wide mb-1.5">
-                  Transparansi Publik
-                </p>
-                <h2 className="font-display font-bold text-[#0B1F3A] text-2xl tracking-tight">
-                  Direktori Rekanan Resmi &amp; Tender Terbuka
-                </h2>
-                <p className="text-xs text-slate-600 mt-1">
-                  Hanya menampilkan informasi publik non-sensitif (tanpa NPWP, NIB, kontak PIC, HPS, maupun nilai penawaran).
-                </p>
-              </div>
-              <div className="inline-flex items-center gap-1 p-1 bg-slate-200/70 rounded-lg self-start">
-                <button
-                  type="button"
-                  onClick={() => setPublicTab('contractors')}
-                  className={`px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
-                    publicTab === 'contractors'
-                      ? 'bg-white text-[#0B1F3A] shadow-sm'
-                      : 'text-slate-600 hover:text-[#0B1F3A]'
-                  }`}
-                >
-                  Kontraktor Aktif ({publicContractors.length})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPublicTab('tenders')}
-                  className={`px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
-                    publicTab === 'tenders'
-                      ? 'bg-white text-[#0B1F3A] shadow-sm'
-                      : 'text-slate-600 hover:text-[#0B1F3A]'
-                  }`}
-                >
-                  Tender Terbuka ({publicTenders.length})
-                </button>
-              </div>
-            </div>
-
-            <div className="bg-white border border-[#DFE4EC] rounded-lg overflow-hidden">
-              {!isSupabaseConfigured ? (
-                <p className="text-xs text-slate-500 text-center py-8 px-4">
-                  Hubungkan kredensial Supabase dan jalankan migrasi <code className="font-mono">008_public_read_directory.sql</code> untuk menampilkan data publik secara langsung.
-                </p>
-              ) : loadingPublic ? (
-                <div className="p-6 h-28 animate-pulse bg-slate-50" />
-              ) : publicMigrationPending ? (
-                <p className="text-xs text-slate-600 text-center py-8 px-4">
-                  Fungsi direktori publik belum tersedia di database Supabase Anda. Jalankan migrasi{' '}
-                  <code className="font-mono text-[#0B1F3A]">supabase/migrations/008_public_read_directory.sql</code>{' '}
-                  di Supabase SQL Editor untuk mengaktifkannya.
-                </p>
-              ) : publicTab === 'contractors' ? (
-                publicContractors.length === 0 ? (
-                  <p className="text-xs text-slate-500 text-center py-8 px-4">
-                    Belum ada kontraktor berstatus Disetujui (aktif) pada direktori publik.
-                  </p>
-                ) : (
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-left border-collapse text-xs">
-                      <thead>
-                        <tr className="bg-[#F4F6F9] border-b border-[#DFE4EC] font-semibold text-slate-600">
-                          <th className="py-3 px-4">No. Registrasi</th>
-                          <th className="py-3 px-4">Nama Perusahaan</th>
-                          <th className="py-3 px-4">Kategori</th>
-                          <th className="py-3 px-4">Domisili</th>
-                          <th className="py-3 px-4">Berlaku Hingga</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-[#DFE4EC]">
-                        {publicContractors.map((c) => (
-                          <tr key={c.registration_number} className="hover:bg-[#F4F6F9]/50">
-                            <td className="py-3 px-4 font-mono tabular-nums text-slate-700 whitespace-nowrap">
-                              {c.registration_number}
-                            </td>
-                            <td className="py-3 px-4 font-semibold text-[#0B1F3A]">
-                              {c.company_name}
-                              <span className="block font-normal text-slate-500">
-                                {c.legal_entity_type}
-                              </span>
-                            </td>
-                            <td className="py-3 px-4 text-slate-700">
-                              {c.category_name}
-                              {c.scope_names.length > 0 && (
-                                <span className="block text-[11px] text-slate-500 truncate max-w-[220px]">
-                                  {c.scope_names.join(', ')}
-                                </span>
-                              )}
-                            </td>
-                            <td className="py-3 px-4 text-slate-600">
-                              {[c.city, c.province].filter(Boolean).join(', ') || '—'}
-                            </td>
-                            <td className="py-3 px-4 font-mono tabular-nums text-slate-600 whitespace-nowrap">
-                              {formatDateID(c.valid_until)}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )
-              ) : publicTenders.length === 0 ? (
-                <p className="text-xs text-slate-500 text-center py-8 px-4">
-                  Saat ini belum ada paket tender atau RFQ terbuka yang dipublikasikan.
-                </p>
-              ) : (
-                <div className="divide-y divide-[#DFE4EC]">
-                  {publicTenders.map((t) => (
-                    <div
-                      key={t.tender_number}
-                      className="p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 hover:bg-[#F4F6F9]/50"
-                    >
-                      <div className="space-y-1 min-w-0">
-                        <p className="text-[11px] font-mono text-[#936D21] tabular-nums">
-                          {t.tender_number} · {TENDER_TYPE_LABELS[t.tender_type]} · {t.category_name}
-                        </p>
-                        <h3 className="font-display font-semibold text-sm text-[#0B1F3A] flex items-center gap-2">
-                          <Gavel className="w-3.5 h-3.5 text-[#B88A2E] shrink-0" />
-                          <span className="truncate">{t.title}</span>
-                        </h3>
-                        <p className="text-xs text-slate-600 line-clamp-2">{t.description}</p>
-                      </div>
-                      <div className="sm:text-right shrink-0 space-y-2">
-                        <p className="text-xs text-slate-500 tabular-nums">
-                          Batas: <strong className="text-[#0B1F3A]">{formatDateID(t.submission_deadline)}</strong>
-                        </p>
-                        <button
-                          type="button"
-                          onClick={() => onNavigate('login')}
-                          className="px-3 py-1.5 text-xs font-semibold bg-[#0B1F3A] text-white rounded hover:bg-[#153156]"
-                        >
-                          Masuk untuk Menawar
-                        </button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
           </div>
 
           {/* Final Call to Action */}
